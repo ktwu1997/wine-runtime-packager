@@ -342,6 +342,9 @@ def require_formula_licenses(formula, expression, licenses, upstream):
             raise ValueError(f"{formula}: missing full license text Unicode-3.0")
         shutil.copyfile(unicode_text, licenses / unicode_text.name)
         texts.add("Unicode-3.0")
+    elif formula == "unixodbc":
+        # The command-line tools are GPL and carry their text in exe/.
+        required = {"exe/COPYING": "GPL-2.0"}
     elif formula == "libidn2":
         # The recipe includes the program, gnulib and manual pages. This bundle
         # carries the shared library and the Unicode files used to build it.
