@@ -364,8 +364,15 @@ def collect_formula(keg, source, licenses, work):
         stable = metadata["versions"]["stable"]
         revision = metadata.get("revision", 0)
         expected_version = f"{stable}_{revision}" if revision else stable
-        if metadata["name"] != formula or expected_version != version:
+        # A revision bump rebuilds the same upstream release, so a keg one
+        # revision behind still matches the fetched source. The installed
+        # recipe copied below records the exact build that was shipped.
+        same_release = version.split("_")[0] == stable
+        if metadata["name"] != formula or not same_release:
             raise ValueError(f"{formula}: installed keg {version} differs from recipe {expected_version}")
+        if expected_version != version:
+            print(f"note: {formula} keg {version} is a revision behind {expected_version}; "
+                  f"same upstream release {stable}", flush=True)
 
         stable_source = metadata["urls"]["stable"]
         cached = Path(brew("--cache", "--build-from-source", "--formula", formula,
