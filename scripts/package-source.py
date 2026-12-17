@@ -357,7 +357,9 @@ def collect_formula(keg, source, licenses, work):
         cache = Path(cache_name)
         env = dict(os.environ, HOMEBREW_CACHE=cache_name, HOMEBREW_NO_AUTO_UPDATE="1",
                    HOMEBREW_NO_ANALYTICS="1")
-        metadata, = json.loads(brew("info", "--json=v2", "--formula", recipe,
+        # Homebrew refuses to load a formula from a file path in API mode, so
+        # query by name; the version check below ties it to the installed keg.
+        metadata, = json.loads(brew("info", "--json=v2", "--formula", formula,
                                    env=env))["formulae"]
         stable = metadata["versions"]["stable"]
         revision = metadata.get("revision", 0)
@@ -366,12 +368,12 @@ def collect_formula(keg, source, licenses, work):
             raise ValueError(f"{formula}: installed keg {version} differs from recipe {expected_version}")
 
         stable_source = metadata["urls"]["stable"]
-        cached = Path(brew("--cache", "--build-from-source", "--formula", recipe,
+        cached = Path(brew("--cache", "--build-from-source", "--formula", formula,
                            env=env).strip())
         # Homebrew can skip a formula's custom fetch hook if its build
         # dependencies are missing, while still successfully fetching its archive.
         fetch = subprocess.run(["brew", "fetch", "--build-from-source", "--retry",
-                                "--formula", "--debug", recipe], env=env,
+                                "--formula", "--debug", formula], env=env,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         print(fetch.stdout, end="")
         fetch.check_returncode()
