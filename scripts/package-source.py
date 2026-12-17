@@ -483,16 +483,25 @@ def collect_formula(keg, source, licenses, work):
 
 def write_formula_sources(prefix, cellar, sources):
     work = sources.parent
+    # Check every formula before failing, so one build reports every gap.
+    errors = []
     with (prefix / "SOURCES.txt").open("a") as index:
         index.write("\nHomebrew formula\tKeg version\tSource URL\tSHA-256\tSource bundle path\tLicense\n")
         for formula, version in staged_kegs(prefix, cellar):
             directory = Path("homebrew", formula, version)
             notices = prefix / "LICENSES" / "Homebrew" / formula / version
-            url, digest, name, license_expression = collect_formula(
-                cellar / formula / version, sources / directory, notices, work
-            )
+            try:
+                url, digest, name, license_expression = collect_formula(
+                    cellar / formula / version, sources / directory, notices, work
+                )
+            except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                print(f"error: {formula}: {error}", file=sys.stderr, flush=True)
+                errors.append(f"{formula}: {error}")
+                continue
             fields = (formula, version, url, digest, str(directory / name), license_expression)
             index.write("\t".join(fields) + "\n")
+    if errors:
+        raise ValueError(f"{len(errors)} formulae failed: " + "; ".join(errors))
 
 
 def write_toolchain_notices(sources, licenses):
