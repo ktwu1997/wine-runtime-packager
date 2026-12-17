@@ -355,8 +355,15 @@ def collect_formula(keg, source, licenses, work):
     print(f"Collecting corresponding source for {formula} {version}", flush=True)
     with tempfile.TemporaryDirectory(prefix="brew-source-", dir=work) as cache_name:
         cache = Path(cache_name)
+        # Downloads go to a private cache, but formula metadata must come from
+        # the same API snapshot that installed the kegs. A fresh cache would
+        # download newer metadata and describe a later release.
+        default_cache = Path(os.environ.get("HOMEBREW_CACHE")
+                             or Path.home() / "Library" / "Caches" / "Homebrew")
+        if (default_cache / "api").is_dir():
+            (cache / "api").symlink_to(default_cache / "api", target_is_directory=True)
         env = dict(os.environ, HOMEBREW_CACHE=cache_name, HOMEBREW_NO_AUTO_UPDATE="1",
-                   HOMEBREW_NO_ANALYTICS="1")
+                   HOMEBREW_NO_ANALYTICS="1")  # NO_AUTO_UPDATE also stops API refresh
         # Homebrew refuses to load a formula from a file path in API mode, so
         # query by name; the version check below ties it to the installed keg.
         metadata, = json.loads(brew("info", "--json=v2", "--formula", formula,
