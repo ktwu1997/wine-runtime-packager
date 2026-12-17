@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import urllib.parse
 import zipfile
 from pathlib import Path, PurePosixPath
 
@@ -43,6 +44,34 @@ FFMPEG_TEXTS = {
 }
 KEG_PART = re.compile(r"[a-zA-Z0-9@+_.-]+")
 
+
+
+# Some GNU project hosts refuse CI runners. The GNU mirror network carries the
+# same release archives, and the recipe checksum still has to match.
+GNU_HOSTS = {"gmplib.org", "ftp.gnu.org", "ftpmirror.gnu.org"}
+GNU_MIRRORS = ("https://ftpmirror.gnu.org/gnu", "https://mirrors.kernel.org/gnu")
+
+
+def seed_from_gnu_mirror(formula, stable_source, cached):
+    url = urllib.parse.urlsplit(stable_source.get("url") or "")
+    checksum = stable_source.get("checksum")
+    if url.hostname not in GNU_HOSTS or not checksum or cached.exists():
+        return False
+    name = PurePosixPath(url.path).name
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    project = PurePosixPath(url.path).parent.name
+    for mirror in GNU_MIRRORS:
+        candidate = f"{mirror}/{project}/{name}"
+        partial = cached.with_name(cached.name + ".mirror")
+        print(f"note: {formula}: retrying the archive from {candidate}", flush=True)
+        result = subprocess.run(["curl", "--fail", "--location", "--silent", "--show-error",
+                                 "--retry", "3", "--connect-timeout", "20",
+                                 "--output", partial, candidate])
+        if result.returncode == 0 and sha256(partial) == checksum:
+            partial.rename(cached)
+            return True
+        partial.unlink(missing_ok=True)
+    return False
 
 def sha256(path):
     digest = hashlib.sha256()
@@ -390,6 +419,13 @@ def collect_formula(keg, source, licenses, work):
                                 "--formula", "--debug", formula], env=env,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         print(fetch.stdout, end="")
+        if fetch.returncode and seed_from_gnu_mirror(formula, stable_source, cached):
+            # The archive is now in the cache, so Homebrew verifies it and
+            # fetches the remaining patches and resources as usual.
+            fetch = subprocess.run(["brew", "fetch", "--build-from-source", "--retry",
+                                    "--formula", "--debug", formula], env=env,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            print(fetch.stdout, end="")
         fetch.check_returncode()
         if re.search(r"Not running .+`fetch`", fetch.stdout):
             raise ValueError(f"{formula}: install the dependencies required to run its source fetch hook")
