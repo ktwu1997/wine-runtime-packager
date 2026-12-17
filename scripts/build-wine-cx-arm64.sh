@@ -318,6 +318,10 @@ if [[ $host_os == Darwin ]]; then
     export PATH="${brew_prefixes[0]}/bin:${brew_prefixes[1]}/bin:$brew_prefix/bin:/usr/bin:/bin:/usr/sbin:/sbin"
     need otool install_name_tool codesign lipo python3
     cc=$(xcrun --sdk macosx --find clang)
+    # The toolchain clang is called by path, not through xcrun, so it does
+    # not find the SDK by itself; without a sysroot the link test fails.
+    SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
+    export SDKROOT MACOSX_DEPLOYMENT_TARGET=15.0
 else
     need cc c++
     cc=$(command -v cc)
@@ -459,9 +463,11 @@ if [[ ! -f $obj/Makefile ]] || ! cmp -s "$temporary_file" "$obj/configuration"; 
         cd "$obj"
         # Keep a snapshot with the build logs, including on configure failure.
         fresh_log "$obj/config.log"
-        trap 'if [[ -f config.log ]]; then
+        trap 'status=$?
+        if [[ -f config.log ]]; then
             fresh_log "$logs/config.log"
             cp config.log "$logs/config.log"
+            if ((status != 0)); then tail -n 60 config.log >&2; fi
         fi' EXIT
         run_logged "$logs/configure.out" env CC="$cc" "$wine_src/configure" "${config[@]}"
     )
