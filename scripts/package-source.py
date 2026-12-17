@@ -200,6 +200,13 @@ def full_text_types(path):
         "other dealings in the software",
     )):
         found.add("MIT")
+    # X.Org libraries use the Open Group form of MIT, which Homebrew declares as MIT.
+    if all(term in text for term in (
+        "permission to use, copy, modify, distribute, and sell", "hereby granted without fee",
+        "copies or substantial portions", "without warranty of any kind",
+        "other dealings in the software",
+    )):
+        found.add("MIT")
     if all(term in text for term in (
         "redistribution and use in source and binary forms", "redistributions of source code",
         "redistributions in binary form", "possibility of such damage",

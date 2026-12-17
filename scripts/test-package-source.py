@@ -15,6 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LICENSE = (ROOT / "LICENSE").read_bytes()
+OPEN_GROUP_MIT = b'Copyright 1988, 1993, 1994, 1998  The Open Group\n\nPermission to use, copy, modify, distribute, and sell this software and its\ndocumentation for any purpose is hereby granted without fee, provided that\nthe above copyright notice appear in all copies and that both that\ncopyright notice and this permission notice appear in supporting\ndocumentation.\n\nThe above copyright notice and this permission notice shall be included in\nall copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE\nOPEN GROUP BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN\nAN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN\nCONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\n\nExcept as contained in this notice, the name of The Open Group shall not be\nused in advertising or otherwise to promote the sale, use or other dealings\nin this Software without prior written authorization from The Open Group.\n'
 BREW = """#!/usr/bin/env python3
 import os, shutil, sys
 from pathlib import Path
@@ -138,6 +139,18 @@ class LicensePackagingTest(unittest.TestCase):
         run = self.package({path: reuse_text})
         self.assertEqual(run.returncode, 0, run.stdout)
         self.assertEqual((self.notices / "upstream/example-1" / path).read_bytes(), reuse_text)
+
+    def test_open_group_mit_variant_is_accepted(self):
+        self.add_toolchain()
+        # libXau ships the X11 form of MIT, which Homebrew declares as MIT.
+        run = self.package({"COPYING": OPEN_GROUP_MIT}, expression="MIT")
+        self.assertEqual(run.returncode, 0, run.stdout)
+
+    def test_open_group_notice_without_warranty_text_fails(self):
+        notice = OPEN_GROUP_MIT.split(b'THE SOFTWARE IS PROVIDED')[0]
+        run = self.package({"COPYING": notice}, expression="MIT")
+        self.assertEqual(run.returncode, 1, run.stdout)
+        self.assertIn("example: missing full license text", run.stdout)
 
     def test_upstream_full_text_is_copied_even_with_cellar_metadata(self):
         self.add_toolchain()
