@@ -413,6 +413,11 @@ else
         formula_prefix=$brew_prefix/opt/${formula##*/}
         PKG_CONFIG_LIBDIR="$PKG_CONFIG_LIBDIR:$formula_prefix/lib/pkgconfig:$formula_prefix/share/pkgconfig"
     done <<< "$dependency_formulae"
+    # zlib, bzip2 and libffi come from macOS itself (uses_from_macos). Homebrew
+    # ships their .pc files per macOS major version; they resolve to /usr/lib.
+    macos_pc_dir="$(brew --repository)/Library/Homebrew/os/mac/pkgconfig/$(sw_vers -productVersion | cut -d. -f1)"
+    [[ -d $macos_pc_dir ]] || die "Homebrew system pkg-config directory not found: $macos_pc_dir"
+    PKG_CONFIG_LIBDIR="$PKG_CONFIG_LIBDIR:$macos_pc_dir"
     pkg_modules=(freetype2 gnutls sdl2 gstreamer-1.0 gstreamer-video-1.0 gstreamer-audio-1.0 gstreamer-tag-1.0)
     need pkg-config
     pkg-config --print-errors --exists "${pkg_modules[@]}" ||
