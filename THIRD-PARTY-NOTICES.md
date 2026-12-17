@@ -1,0 +1,76 @@
+# Third-party notices
+
+## Wine
+
+The arm64 build uses Wine 11.0 from the `sources/wine` tree in CodeWeavers’
+CrossOver 26.3.0 open-source archive. Wine is LGPL-2.1-or-later. The binary
+archive carries the Wine tree’s `LICENSE` and `COPYING.LIB`. Component
+copyright and license notices are preserved in the corresponding source.
+[CodeWeavers source page](https://www.codeweavers.com/crossover/source)
+
+- [CrossOver 26.3.0 source archive](https://media.codeweavers.com/pub/crossover/source/crossover-sources-26.3.0.tar.gz), SHA-256 `ac99c8ca4b3848f3e81784135f023df266b61c2345726ea55a50b3e030dd6872`.
+- arm64 macOS host patch `packager/patches/wine/0002-arm64-macos-host.patch` in the corresponding source, SHA-256 `32193248db9ff0f257e9c9cede265f596b16c7e68654c1eea108ab5ac0f59e94`.
+
+## Homebrew libraries and GStreamer
+
+`BUNDLED-HOMEBREW.tsv` records the Cellar owner and exact keg version of every
+bundled Homebrew file, including aliases. `LICENSES/Homebrew/` contains the
+formula license expression and notices from the Cellar and the verified
+upstream source. Packaging requires license texts for each bundled keg and
+checks the individual license files for the shipped GStreamer components
+and compiler runtimes. The source archive includes installed
+formula recipes, recorded bottle metadata, the fetched upstream source,
+resources and patches. `SOURCE-SHA256SUMS` records hashes of the packaged
+source inputs. [Homebrew formula documentation](https://docs.brew.sh/Formula-Cookbook.html)
+
+Homebrew’s `gstreamer` formula supplies GStreamer core, the scanner, and plugin
+families including `gst-plugins-bad` and `gst-libav`. The native
+`applemedia` plugin uses macOS VideoToolbox. The `gst-libav` plugin uses
+Homebrew’s GPL-enabled FFmpeg. The packaged recipe and license inventory
+record the terms and configuration for the actual build. Preserve the FFmpeg
+and dependent-library license and source material when redistributing.
+[GStreamer licensing](https://gstreamer.freedesktop.org/documentation/frequently-asked-questions/licensing.html),
+[FFmpeg licensing](https://www.ffmpeg.org/legal.html),
+[Homebrew FFmpeg](https://formulae.brew.sh/formula/ffmpeg)
+
+## Compiler runtime inputs
+
+The PE build uses the llvm-mingw 20260922 UCRT toolchain. PE code may
+incorporate LLVM runtime and MinGW-w64 code. The source archive contains the
+llvm-mingw build scripts and matching LLVM and MinGW-w64 source snapshots.
+LLVM is primarily Apache-2.0 with LLVM exception. MinGW-w64 has per-file
+terms and notices. The bundle includes notices from these inputs.
+[llvm-mingw release](https://github.com/mstorsjo/llvm-mingw/releases/tag/20260922),
+[LLVM licensing](https://llvm.org/docs/DeveloperPolicy.html#new-llvm-project-license-framework)
+
+## Distribute and rebuild
+
+Provide the exact matching source with equivalent download access from the
+same place as the binary, at no extra charge. This is the network-download
+approach under LGPL v2.1 §§4 and 6(d), GPL v2 §3, and GPL v3 §6(d) where
+applicable. It keeps the recipes and source available with the binary even
+if upstream assets change. The workflow uploads source first and gives both
+artifacts the same retention period. For a release, keep the binary, source,
+and checksums together for as long as the binary is offered and preserve
+the applicable terms and the ability to replace or relink LGPL components.
+[LGPL v2.1](https://spdx.org/licenses/LGPL-2.1-or-later.html),
+[GPL v2](https://spdx.org/licenses/GPL-2.0-or-later.html),
+[GPL v3](https://spdx.org/licenses/GPL-3.0-or-later.html)
+
+If a host limits file size, split the source archive into numbered parts or
+serve it from a stable source mirror with equivalent access. List the parts in
+order and publish SHA-256 checksums for each part and for the reconstructed
+archive on the binary download page. Recipients concatenate the parts in that
+order, then verify the archive against `SOURCES.txt`. Keep source accessible
+through the same terms as the binary on the download page.
+
+To rebuild, extract the source archive and verify it with
+`shasum -a 256 -c SOURCE-SHA256SUMS` from its top-level directory. The
+`packager/` directory contains the scripts and patch. Pass the downloaded
+Wine archive under `wine/` with `--source-archive` to use it directly.
+The build applies the patch and configures Wine. The `homebrew/<formula>/<version>/`
+directories hold the matching upstream sources, formula recipes and build
+inputs for reconstructing or modifying the corresponding Homebrew libraries.
+Use the recorded keg versions when rebuilding the same combination of
+libraries. Build from a fresh work directory when preparing an archive for
+redistribution.

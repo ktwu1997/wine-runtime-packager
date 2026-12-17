@@ -1,0 +1,27 @@
+--- a/dlls/winemac.drv/d3dmetal.c
++++ b/dlls/winemac.drv/d3dmetal.c
+@@ -23,5 +23,5 @@
+ #endif
+
+-#if defined(__x86_64__)
++#if defined(__x86_64__) || defined(__aarch64__)
+
+ #include "config.h"
+--- a/dlls/winemac.drv/d3dmetal_objc.h
++++ b/dlls/winemac.drv/d3dmetal_objc.h
+@@ -19,5 +19,5 @@
+  */
+
+-#if defined(__x86_64__)
++#if defined(__x86_64__) || defined(__aarch64__)
+
+ #import <QuartzCore/QuartzCore.h>
+--- a/dlls/winemac.drv/d3dmetal_objc.m
++++ b/dlls/winemac.drv/d3dmetal_objc.m
+@@ -19,5 +19,5 @@
+  */
+
+-#if defined(__x86_64__)
++#if defined(__x86_64__) || defined(__aarch64__)
+
+ #include "config.h"
