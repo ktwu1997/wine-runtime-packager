@@ -319,8 +319,15 @@ if [[ $host_os == Darwin ]]; then
             printf 'Missing Homebrew formulae: %s\n' "${missing[*]}" >&2
             die "rerun with --install-deps to install the missing formulae"
         fi
-        [[ -w $brew_prefix && -w $(brew --cellar) ]] ||
-            die "Homebrew is not writable by this account. Use a runner with writable native Homebrew."
+        # Intel Homebrew owns the directories under /usr/local, not /usr/local itself.
+        brew_cellar=$(brew --cellar)
+        [[ -d $brew_cellar ]] || mkdir -p "$brew_cellar" 2>/dev/null || true
+        for brew_dir in "$brew_cellar" "$(brew --repository)" "$brew_prefix/bin" "$brew_prefix/lib"; do
+            [[ ! -e $brew_dir || -w $brew_dir ]] || {
+                ls -ld "$brew_dir" >&2
+                die "Homebrew is not writable by this account: $brew_dir"
+            }
+        done
         printf 'Installing missing Homebrew formulae: %s\n' "${missing[*]}"
         brew_install_flag=--force-bottle
         if [[ $target_arch == x86_64 ]]; then
@@ -646,7 +653,7 @@ check_package() {
         die "Unexpected decoder ranks (vtdec_hw=$hw_rank, vtdec=$vt_rank, avdec_h264=$av_rank)"
     fi
     printf 'GStreamer ranks: vtdec_hw=%s, vtdec=%s, avdec_h264=%s\n' "$hw_rank" "$vt_rank" "$av_rank"
-    "$prefix/bin/wine" --version
+    "$prefix/bin/wine" --version || die "wine --version failed"
     if [[ $target_arch == x86_64 ]]; then
         check_x86_64_loader_layout "$prefix/lib/wine/$unix_arch-unix/wine"
     else
