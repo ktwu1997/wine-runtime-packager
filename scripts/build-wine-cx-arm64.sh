@@ -6,7 +6,7 @@ cx_sha=ac99c8ca4b3848f3e81784135f023df266b61c2345726ea55a50b3e030dd6872
 cx_archive=crossover-sources-$cx_version.tar.gz
 cx_url=https://media.codeweavers.com/pub/crossover/source/$cx_archive
 arm64_patch=0002-arm64-macos-host.patch
-arm64_patch_sha=c8842e71ddc7d494bc062f9a522f8d390086a1b790751728a8a5640e100fd9a6
+arm64_patch_sha=691fc7076b3ee2431a296990895883a9b2f41538e4301712add63ce933e9c9c9
 # Release digests are published in the assets API. LLVM 23.1 includes ARM64EC and ARM64X.
 # https://github.com/mstorsjo/llvm-mingw/releases/tag/20260922
 # https://api.github.com/repos/mstorsjo/llvm-mingw/releases/tags/20260922
