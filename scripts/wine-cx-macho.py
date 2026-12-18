@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Relocate and verify the Mach-O files in a native WineCx runtime."""
+import argparse
 import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 from collections import deque
 from pathlib import Path
@@ -41,8 +41,8 @@ def is_macho(path):
         return binary.read(4) in MACH_MAGIC
 
 
-def load_commands(path):
-    blocks = run("otool", "-arch", "arm64", "-l", path).split("\nLoad command ")[1:]
+def load_commands(path, arch):
+    blocks = run("otool", "-arch", arch, "-l", path).split("\nLoad command ")[1:]
     if not blocks:
         raise SystemExit(f"{path}: otool returned no Mach-O load commands")
     commands = []
@@ -150,9 +150,9 @@ def verify_inventory(prefix):
             raise SystemExit(f"missing bundled dependency: {name}")
 
 
-def audit(prefix):
+def audit(prefix, arch="arm64"):
     verify_inventory(prefix)
-    binaries = {file: load_commands(file) for file in macho_files(prefix)}
+    binaries = {file: load_commands(file, arch) for file in macho_files(prefix)}
     if not binaries:
         raise SystemExit(f"{prefix}: no Mach-O files")
     errors = []
@@ -195,7 +195,7 @@ def audit(prefix):
     print(f"Verified Mach-O files: {len(binaries)}")
 
 
-def bundle(prefix, brew, gst, config):
+def bundle(prefix, brew, gst, config, arch="arm64"):
     lib = prefix / "lib"
     plugins_dir = lib / "gstreamer-1.0"
     scanner_dir = prefix / "libexec" / "gstreamer-1.0"
@@ -252,13 +252,13 @@ def bundle(prefix, brew, gst, config):
                 raise SystemExit(f"{real}: requested at both {old} and {destination}")
             return
         arches = run("lipo", "-archs", real).split()
-        if "arm64" not in arches or (source == destination and len(arches) != 1):
+        if arch not in arches or (source == destination and len(arches) != 1):
             raise SystemExit(f"{real}: unexpected Mach-O architectures {arches}")
         if source != destination:
             if destination.exists() or destination.is_symlink():
                 raise SystemExit(f"bundle filename collision: {destination} from {real}")
             if len(arches) > 1:
-                run("lipo", real, "-thin", "arm64", "-output", destination)
+                run("lipo", real, "-thin", arch, "-output", destination)
                 shutil.copymode(real, destination)
             else:
                 shutil.copy2(real, destination)
@@ -321,7 +321,7 @@ def bundle(prefix, brew, gst, config):
     edits = {}
     while pending:
         source, destination = pending.popleft()
-        commands = load_commands(source)
+        commands = load_commands(source, arch)
         origin_rpaths = [name for command, name in commands if command == "LC_RPATH"]
         changes = []
         rewritten = set()
@@ -378,17 +378,19 @@ def bundle(prefix, brew, gst, config):
     rows += [f"Homebrew\t{file.relative_to(prefix)}" for file in sorted(origins)]
     (prefix / INVENTORY).write_text("\n".join(rows) + "\n")
     print("\n".join(rows))
-    audit(prefix)
+    audit(prefix, arch)
 
 
 if __name__ == "__main__":
-    mode, *paths = sys.argv[1:]
-    paths = [Path(path).resolve(strict=True) for path in paths]
-    if mode == "audit":
-        audit(*paths)
-    elif mode == "configure":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--arch", choices=("arm64", "x86_64"), default="arm64")
+    parser.add_argument("mode", choices=("audit", "configure", "bundle"))
+    parser.add_argument("paths", nargs="+", type=Path)
+    args = parser.parse_args()
+    paths = [path.resolve(strict=True) for path in args.paths]
+    if args.mode == "audit":
+        audit(*paths, arch=args.arch)
+    elif args.mode == "configure":
         configure_sonames(*paths)
-    elif mode == "bundle":
-        bundle(*paths)
     else:
-        raise SystemExit(f"unknown Mach-O command: {mode}")
+        bundle(*paths, arch=args.arch)

@@ -11,55 +11,58 @@ arm64_patch_sha=c8842e71ddc7d494bc062f9a522f8d390086a1b790751728a8a5640e100fd9a6
 # https://github.com/mstorsjo/llvm-mingw/releases/tag/20260922
 # https://api.github.com/repos/mstorsjo/llvm-mingw/releases/tags/20260922
 llvm_version=20260922
-pe_archs=aarch64,arm64ec,i386
 macos_min=15.0
 formulae=(bison flex pkgconf xz freetype gnutls sdl2-compat sdl3 molten-vk gstreamer unixodbc)
 
 usage() {
     cat <<'HELP'
-Usage: build-wine-cx-arm64.sh [--build-dir DIR] [--jobs N] [--min-free-gib N]
+Usage: build-wine-cx-arm64.sh [--arch arm64|x86_64] [--build-dir DIR] [--jobs N] [--min-free-gib N]
                               [--source-archive FILE] [--install-deps] [--pe-only] [--clean]
-       build-wine-cx-arm64.sh --audit-package DIR
+       build-wine-cx-arm64.sh [--arch arm64|x86_64] --audit-package DIR
+       build-wine-cx-arm64.sh [--arch arm64|x86_64] --print-config
 
+  --arch ARCH            Target architecture for native macOS builds (default: arm64).
   --build-dir DIR        Absolute, symlink-free working and output directory.
-                         Default: wine-runtime-arm64-work under the current directory.
+                         Default: wine-runtime-<arch>-work under the current directory.
                          Choose a new directory or reuse one initialized by this script.
   --jobs N               Parallel make jobs (default: 4 on macOS, 3 on Linux).
   --min-free-gib N       Required free GiB (default: 30 on macOS, 12 on Linux).
   --source-archive FILE  Use a local copy of the pinned CrossOver source archive.
   --install-deps         Install missing Homebrew formulae. CI=true also permits installation.
-  --pe-only              Build Windows PE targets and their host tools on Linux.
+  --pe-only              Build the arm64 profile's Windows PE targets and host tools on Linux.
   --clean                Remove build intermediates. Keep verified archives, logs and out/.
   --audit-package DIR    Verify the extracted wine-cx directory's Mach-O paths and signatures.
+  --print-config         Print the architecture, Homebrew prefix and archive names without building.
 HELP
 }
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-if [[ ${1:-} == --audit-package ]]; then
-    [[ $# == 2 && -n $2 ]] || die "--audit-package requires a directory"
-    exec python3 "$script_dir/wine-cx-macho.py" audit "$2"
-fi
-
-build_dir=$PWD/wine-runtime-arm64-work
+target_arch=arm64
+build_dir=
 jobs=
 min_free=
 source_archive=
+audit_dir=
+print_config=false
 install_deps=false
 pe_only=false
 clean=false
 while (($#)); do
     case $1 in
-        --build-dir|--jobs|--min-free-gib|--source-archive)
+        --arch|--build-dir|--jobs|--min-free-gib|--source-archive|--audit-package)
             if (($# < 2)) || [[ -z $2 || $2 == --* ]]; then die "$1 requires a value"; fi
             case $1 in
+                --arch) target_arch=$2 ;;
                 --build-dir) build_dir=$2 ;;
                 --jobs) jobs=$2 ;;
                 --min-free-gib) min_free=$2 ;;
                 --source-archive) source_archive=$2 ;;
+                --audit-package) audit_dir=$2 ;;
             esac
             shift 2 ;;
+        --print-config) print_config=true; shift ;;
         --install-deps) install_deps=true; shift ;;
         --pe-only) pe_only=true; shift ;;
         --clean) clean=true; shift ;;
@@ -68,26 +71,57 @@ while (($#)); do
     esac
 done
 
+case $target_arch in
+    arm64)
+        unix_arch=aarch64
+        pe_archs=aarch64,arm64ec,i386
+        pe_probe_target=arm64ec-windows
+        expected_brew_prefix=/opt/homebrew
+        pe_arch_note=' (ARM64EC code is linked into ARM64X images where applicable)' ;;
+    x86_64)
+        unix_arch=x86_64
+        pe_archs=x86_64,i386
+        pe_probe_target=x86_64-windows
+        expected_brew_prefix=/usr/local
+        pe_arch_note= ;;
+    *) die "unsupported architecture: $target_arch (expected arm64 or x86_64)" ;;
+esac
+if $pe_only && [[ $target_arch != arm64 ]]; then
+    die "--pe-only requires --arch arm64"
+fi
+archive_base=wine-runtime-$cx_version-macos-$target_arch
+archive=$archive_base-binary.tar.xz
+source_name=$archive_base-sources.tar.xz
+if $print_config; then
+    printf '%s\n' "architecture=$target_arch" "unix_arch=$unix_arch" "pe_archs=$pe_archs" \
+        "homebrew_prefix=$expected_brew_prefix" "binary_archive=$archive" "source_archive=$source_name"
+    exit
+fi
+if [[ -n $audit_dir ]]; then
+    exec python3 "$script_dir/wine-cx-macho.py" --arch "$target_arch" audit "$audit_dir"
+fi
+
+build_dir=${build_dir:-$PWD/wine-runtime-$target_arch-work}
 host_os=$(uname -s)
 host_arch=$(uname -m)
 if ! $clean; then
-    case "$host_os:$host_arch:$pe_only" in
-        Darwin:arm64:false)
+    case "$host_os:$host_arch:$target_arch:$pe_only" in
+        Darwin:arm64:arm64:false|Darwin:x86_64:x86_64:false)
             macos_version=$(sw_vers -productVersion) || die "could not read the macOS version"
             [[ $macos_version =~ ^([0-9]{1,4})(\.[0-9]+)*$ ]] || die "unrecognized macOS version: $macos_version"
             ((10#${BASH_REMATCH[1]} >= ${macos_min%%.*})) ||
-                die "macOS $macos_min or later is required by the Homebrew bottles (found $macos_version)"
+                die "macOS $macos_min or later is required (found $macos_version)"
             llvm_platform=macos-universal
             llvm_sha=52e5f5a7b131021d0c39a37a38fa380a1da7885cd04bd61afd0cd4ecfb8bc1f3
             jobs=${jobs:-4}
             min_free=${min_free:-30} ;;
-        Linux:x86_64:true)
+        Linux:x86_64:arm64:true)
             llvm_platform=ubuntu-22.04-x86_64
             llvm_sha=bb7bb7654b33d5aa8712acb837c963b2e0c56352560c76105270a3268c665c21 ;;
-        Linux:aarch64:true)
+        Linux:aarch64:arm64:true)
             llvm_platform=ubuntu-22.04-aarch64
             llvm_sha=07d21263c56bfe9a713db6fdb3f7434bf4c121a005e40397d3b4c0170fb06769 ;;
-        *) die "use native arm64 macOS for a full build or Linux x86_64/aarch64 with --pe-only" ;;
+        *) die "use native $target_arch macOS for a full build or Linux x86_64/aarch64 with --pe-only" ;;
     esac
     jobs=${jobs:-3}
     min_free=${min_free:-12}
@@ -139,7 +173,7 @@ check_build_dir() {
 while [[ $build_dir != / && $build_dir == */ ]]; do build_dir=${build_dir%/}; done
 [[ $build_dir != / ]] || die "protected build directory: $build_dir"
 check_build_dir "$build_dir"
-marker_text='wine-cx-arm64 build directory'
+marker_text="wine-cx-$target_arch build directory"
 created=false
 if [[ ! -d $build_dir ]]; then
     $clean && die "build directory does not exist: $build_dir"
@@ -150,7 +184,7 @@ fi
 check_build_dir "$build_dir"
 build_dir=$(cd -P -- "$build_dir" && pwd -P) || die "cannot resolve build directory"
 check_build_dir "$build_dir"
-marker=$build_dir/.wine-cx-arm64
+marker=$build_dir/.wine-cx-$target_arch
 if $created; then
     (set -C; printf '%s\n' "$marker_text" > "$marker")
 fi
@@ -266,7 +300,7 @@ if [[ $host_os == Darwin ]]; then
     need brew
     export HOMEBREW_NO_AUTO_UPDATE=1
     brew_prefix=$(brew --prefix)
-    [[ $brew_prefix == /opt/homebrew ]] || die "use native arm64 Homebrew from /opt/homebrew"
+    [[ $brew_prefix == "$expected_brew_prefix" ]] || die "use native $target_arch Homebrew from $expected_brew_prefix"
     installed_formulae=$(brew list --formula) || die "could not list installed Homebrew formulae"
     brew_prefixes=()
     missing=()
@@ -288,13 +322,20 @@ if [[ $host_os == Darwin ]]; then
         [[ -w $brew_prefix && -w $(brew --cellar) ]] ||
             die "Homebrew is not writable by this account. Use a runner with writable native Homebrew."
         printf 'Installing missing Homebrew formulae: %s\n' "${missing[*]}"
+        brew_install_flag=--force-bottle
+        if [[ $target_arch == x86_64 ]]; then
+            # Homebrew core no longer publishes Intel macOS bottles for this set.
+            brew_install_flag=--build-from-source
+        fi
         if [[ ${GITHUB_ACTIONS:-} == true && ${CI:-} == true ]]; then
-            # The ephemeral runner can update bottle prerequisites and repair linkage.
-            HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --force-bottle "${formulae[@]}" ||
-                die "Homebrew could not install the CI bottle set"
+            # The ephemeral runner can update prerequisites and repair linkage.
+            HOMEBREW_NO_INSTALL_CLEANUP=1 brew install "$brew_install_flag" "${formulae[@]}" ||
+                die "Homebrew could not install the CI dependency set"
         else
             # Avoid changing installed prerequisites on a developer machine.
-            dependencies=$(brew deps --union --formula "${missing[@]}") ||
+            dependency_flags=(--union --formula)
+            if [[ $target_arch == x86_64 ]]; then dependency_flags+=(--include-build); fi
+            dependencies=$(brew deps "${dependency_flags[@]}" "${missing[@]}") ||
                 die "could not check Homebrew dependencies"
             outdated_formulae=$(brew outdated --quiet --formula) ||
                 die "could not check outdated Homebrew formulae"
@@ -307,8 +348,8 @@ if [[ $host_os == Darwin ]]; then
                 fi
             done <<< "$dependencies"
             HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 \
-                HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --force-bottle "${missing[@]}" ||
-                die "Homebrew could not install the bottles without elevated access"
+                HOMEBREW_NO_INSTALL_CLEANUP=1 brew install "$brew_install_flag" "${missing[@]}" ||
+                die "Homebrew could not install the dependencies without elevated access"
         fi
         brew_prefixes=()
         for formula in "${formulae[@]}"; do
@@ -383,7 +424,7 @@ fetch "$llvm_url" \
     "$cache/$llvm_archive" "$llvm_sha"
 extract "$cache/$llvm_archive" "$llvm_root" --strip-components=1
 export PATH="$llvm_root/bin:$PATH"
-"$llvm_root/bin/clang" --target=arm64ec-windows --no-default-config --version | sed -n '1,2p'
+"$llvm_root/bin/clang" --target="$pe_probe_target" --no-default-config --version | sed -n '1,2p'
 
 prefix=$stage/wine-cx
 mkdir -p "$obj"
@@ -481,8 +522,14 @@ else
     printf 'Using existing configuration: %s\n' "$obj/Makefile"
 fi
 temporary_file=
-awk '/^PE_ARCHS[[:space:]]*=/ { print; found=($3=="aarch64" && $4=="arm64ec" && $5=="i386" && NF==5) }
-     END { exit !found }' "$obj/Makefile" || die "Wine did not configure all three requested PE architectures"
+awk -v expected="${pe_archs//,/ }" '
+    /^PE_ARCHS[[:space:]]*=/ {
+        print
+        sub(/^[^=]*=/, "")
+        $1 = $1
+        found = ($0 == expected)
+    }
+    END { exit !found }' "$obj/Makefile" || die "Wine did not configure the requested PE architectures: $pe_archs"
 
 if $pe_only; then
     # Wine has no top-level PE-only target. Select the PE prerequisites of
@@ -533,8 +580,8 @@ if $pe_only; then
     exit
 fi
 
-awk '/^HOST_ARCH[[:space:]]*=/ { print; found=($3=="aarch64") }
-     END { exit !found }' "$obj/Makefile" || die "Wine's Unix build did not configure as aarch64"
+awk -v expected="$unix_arch" '/^HOST_ARCH[[:space:]]*=/ { print; found=($3==expected) }
+     END { exit !found }' "$obj/Makefile" || die "Wine's Unix build did not configure as $unix_arch"
 # Rewrite the actual Darwin configure results before compiling the dlopen callers.
 python3 "$script_dir/wine-cx-macho.py" configure "$obj/include/config.h" "$brew_prefix" \
     "$(xcrun --sdk macosx --show-sdk-path)"
@@ -542,7 +589,7 @@ python3 "$script_dir/wine-cx-macho.py" configure "$obj/include/config.h" "$brew_
 run_logged "$logs/make.out" make -C "$obj" -j"$jobs"
 rm -rf -- "$stage"
 run_logged "$logs/install.out" make -C "$obj" -j"$jobs" install
-[[ -f $prefix/lib/wine/aarch64-unix/winegstreamer.so ]] || die "winegstreamer.so was not installed"
+[[ -f $prefix/lib/wine/$unix_arch-unix/winegstreamer.so ]] || die "winegstreamer.so was not installed"
 
 cat > "$prefix/BUILD-INFO.txt" <<INFO
 Wine built from CodeWeavers CrossOver $cx_version source (LGPL-2.1-or-later)
@@ -551,8 +598,8 @@ source sha256: $cx_sha
 patch sha256 ($arm64_patch): $arm64_patch_sha
 llvm-mingw: $llvm_version ($llvm_platform)
 llvm-mingw sha256: $llvm_sha
-Unix architecture: aarch64
-PE architectures: $pe_archs (ARM64EC code is linked into ARM64X images where applicable)
+Unix architecture: $unix_arch
+PE architectures: $pe_archs$pe_arch_note
 GStreamer and its scanner are bundled. For Media Foundation video, set:
   GST_PLUGIN_SYSTEM_PATH=<this dir>/lib/gstreamer-1.0
   GST_PLUGIN_SCANNER=<this dir>/libexec/gstreamer-1.0/gst-plugin-scanner
@@ -570,7 +617,7 @@ cp "$wine_src/"{COPYING*,LICENSE*} "$prefix/"
 [[ -x $prefix/bin/wine && -x $prefix/bin/wineserver ]] || die "missing Wine loader or wineserver"
 
 bundle_macho() {
-    python3 "$script_dir/wine-cx-macho.py" bundle "$prefix" "$brew_prefix" \
+    python3 "$script_dir/wine-cx-macho.py" --arch "$target_arch" bundle "$prefix" "$brew_prefix" \
         "$(brew --prefix gstreamer)" "$obj/include/config.h"
 }
 run_logged "$logs/bundle.out" bundle_macho
@@ -600,7 +647,11 @@ check_package() {
     fi
     printf 'GStreamer ranks: vtdec_hw=%s, vtdec=%s, avdec_h264=%s\n' "$hw_rank" "$vt_rank" "$av_rank"
     "$prefix/bin/wine" --version
-    check_loader_layout "$prefix/lib/wine/aarch64-unix/wine"
+    if [[ $target_arch == x86_64 ]]; then
+        check_x86_64_loader_layout "$prefix/lib/wine/$unix_arch-unix/wine"
+    else
+        check_arm64_loader_layout "$prefix/lib/wine/$unix_arch-unix/wine"
+    fi
     # --version never runs the Unix loader, so start a real prefix.
     local smoke_prefix=$work/smoke-prefix status=0
     rm -rf -- "$smoke_prefix"
@@ -624,7 +675,7 @@ check_package() {
     [[ -f $smoke_prefix/system.reg ]] || die "wineboot --init did not create a prefix"
     printf 'wineboot --init created a prefix\n'
 }
-check_loader_layout() {
+check_arm64_loader_layout() {
     # arm64 macOS kills executables with a __PAGEZERO under 4 GiB or 4 KiB-aligned segments.
     otool -l "$1" | perl -ne '
         $segment = $1 if /^\s*segname (\S+)/;
@@ -639,6 +690,27 @@ check_loader_layout() {
         }' || die "the Unix loader has a layout that arm64 macOS rejects: $1"
     printf 'Unix loader layout: 4 GiB __PAGEZERO, 16 KiB segment alignment\n'
 }
+check_x86_64_loader_layout() {
+    # With -no_huge, Wine reserves its address ranges in zero-fill segments.
+    otool -arch x86_64 -hvl "$1" | perl -ne '
+        $segment = $1 if /^\s*segname (\S+)/;
+        $address{$segment} = hex $1 if /^\s*vmaddr (0x[0-9a-f]+)/;
+        $size{$segment} = hex $1 if /^\s*vmsize (0x[0-9a-f]+)/;
+        $bad = 1 if /\b(?:PIE|LC_DYLD_CHAINED_FIXUPS)\b/;
+        END {
+            warn "expected a non-PIE loader without chained fixups\n" if $bad;
+            for $check (["__PAGEZERO", 0, 0x1000], ["WINE_RESERVE", 0x1000, 0x1fffff000],
+                        ["__TEXT", 0x200000000, 1], ["WINE_TOP_DOWN", 0x7ff000000000, 0x1ff0000]) {
+                ($name, $start, $min_size) = @$check;
+                if (($address{$name} // -1) != $start || ($size{$name} // 0) < $min_size) {
+                    warn sprintf "expected %s at %#x with size at least %#x\n", $name, $start, $min_size;
+                    $bad = 1;
+                }
+            }
+            exit $bad;
+        }' || die "the x86_64 Unix loader is missing the expected fixed layout: $1"
+    printf 'Unix loader layout: x86_64 image base and Wine reservation segments verified\n'
+}
 element_rank() {
     "$prefix/bin/gst-inspect-1.0" "$1" |
         awk '/^[[:space:]]+Rank[[:space:]]/ && match($0, /\([0-9]+\)/) {
@@ -648,9 +720,6 @@ element_rank() {
 # A subshell keeps die inside check_package from skipping the log tail.
 run_logged "$logs/check-package.out" in_subshell check_package
 
-archive_base=wine-runtime-$cx_version-macos-arm64
-archive=$archive_base-binary.tar.xz
-source_name=$archive_base-sources.tar.xz
 sources=$stage/corresponding-source
 repo_dir=$script_dir/..
 mkdir -p "$sources/wine" "$sources/toolchain" "$sources/packager/.github/workflows"

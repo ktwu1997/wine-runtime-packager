@@ -1,4 +1,4 @@
-name: Build Wine runtime for macOS arm64
+name: Build Wine runtime for macOS
 
 on:
   workflow_dispatch:
@@ -44,6 +44,55 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wine-runtime-arm64-${{ github.sha }}
+          path: |
+            ${{ env.WINE_OUTPUT_DIR }}/*-binary.tar.xz
+            ${{ env.WINE_OUTPUT_DIR }}/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  wine-x86_64:
+    runs-on: macos-15-intel
+    timeout-minutes: 360
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and verify both packages
+        shell: bash
+        run: |
+          build_root="$(mktemp -d "$(cd "$RUNNER_TEMP" && pwd -P)/wine-runtime.XXXXXX")"
+          build_dir="$build_root/work"
+          printf 'WINE_OUTPUT_DIR=%s\n' "$build_dir/out" >> "$GITHUB_ENV"
+          printf 'WINE_BUILD_ROOT=%s\n' "$build_root" >> "$GITHUB_ENV"
+          bash scripts/build-wine-cx-arm64.sh --arch x86_64 --build-dir "$build_dir" --min-free-gib 12 --jobs 3 \
+            2>&1 | tee "$build_root/build.out"
+      - name: Upload build logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wine-runtime-x86_64-logs-${{ github.sha }}
+          path: |
+            ${{ env.WINE_BUILD_ROOT }}/build.out
+            ${{ env.WINE_BUILD_ROOT }}/work/logs
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload corresponding source
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wine-runtime-x86_64-sources-${{ github.sha }}
+          path: |
+            ${{ env.WINE_OUTPUT_DIR }}/*-sources.tar.xz
+            ${{ env.WINE_OUTPUT_DIR }}/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Upload Wine runtime
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wine-runtime-x86_64-${{ github.sha }}
           path: |
             ${{ env.WINE_OUTPUT_DIR }}/*-binary.tar.xz
             ${{ env.WINE_OUTPUT_DIR }}/SHA256SUMS

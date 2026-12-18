@@ -45,6 +45,27 @@ chmod +x "$tmp/bin/rm"
 export WINE_TEST_TMP=$tmp
 export PATH="$tmp/bin:$PATH"
 cd "$tmp"
+for target in arm64 x86_64; do
+    case $target in
+        arm64) unix=aarch64; pe=aarch64,arm64ec,i386; brew=/opt/homebrew ;;
+        x86_64) unix=x86_64; pe=x86_64,i386; brew=/usr/local ;;
+    esac
+    config=$(bash "$script" --arch "$target" --print-config)
+    expected="architecture=$target
+unix_arch=$unix
+pe_archs=$pe
+homebrew_prefix=$brew
+binary_archive=wine-runtime-26.3.0-macos-$target-binary.tar.xz
+source_archive=wine-runtime-26.3.0-macos-$target-sources.tar.xz"
+    [[ $config == "$expected" ]] || { printf 'FAIL %s configuration:\n%s\n' "$target" "$config"; exit 1; }
+    printf 'PASS %s configuration\n%s\n' "$target" "$config"
+done
+[[ $(bash "$script" --print-config) == "$(bash "$script" --print-config --arch arm64)" ]]
+[[ ! -e $tmp/wine-runtime-arm64-work && ! -e $tmp/wine-runtime-x86_64-work ]]
+reject unknown-arch 'unsupported architecture' bash "$script" --print-config --arch i386
+reject missing-arch 'requires a value' bash "$script" --arch --print-config
+reject intel-pe-only 'requires --arch arm64' bash "$script" --arch x86_64 --pe-only
+
 marker "$tmp/relative"
 marker "$tmp/homedir"
 mkdir "$tmp/homedir/child"
@@ -68,6 +89,14 @@ for name in relative homedir outside outside/sub; do assert_file "$tmp/$name/wor
 marker "$tmp/managed"
 ln -s "$tmp/outside" "$tmp/managed/cache"
 reject managed-link 'symlink as a managed directory' bash "$script" --clean --build-dir "$tmp/managed"
+marker "$tmp/arm64-work"
+reject wrong-architecture-marker 'build directory marker' bash "$script" --arch x86_64 --clean --build-dir "$tmp/arm64-work"
+assert_file "$tmp/arm64-work/work/sentinel"
+mkdir -p "$tmp/x86_64-work/work"
+printf '%s\n' 'wine-cx-x86_64 build directory' > "$tmp/x86_64-work/.wine-cx-x86_64"
+bash "$script" --arch x86_64 --clean --build-dir "$tmp/x86_64-work" > "$tmp/x86_64-clean.log"
+[[ ! -e $tmp/x86_64-work/work && -f $tmp/x86_64-work/.wine-cx-x86_64 ]]
+printf 'PASS x86_64 clean uses its own build directory marker\n'
 marker "$tmp/clean"
 ln -s "$tmp/outside" "$tmp/clean/work/jump"
 mkdir -p "$tmp/clean/cache" "$tmp/clean/out"
@@ -82,14 +111,15 @@ assert_file "$tmp/outside/work/sentinel"
 printf 'PASS clean removes managed entries and leaves nested symlink targets intact\n'
 
 # Exercise the build's resume preflight on either test host without downloading.
-case $(uname -s) in
-    Linux) mode=(--pe-only) ;;
-    Darwin) mode=() ;;
+case $(uname -s):$(uname -m) in
+    Linux:*) mode=(--pe-only); native_marker=.wine-cx-arm64 ;;
+    Darwin:arm64) mode=(--arch arm64); native_marker=.wine-cx-arm64 ;;
+    Darwin:x86_64) mode=(--arch x86_64); native_marker=.wine-cx-x86_64 ;;
 esac
 build=(bash "$script" "${mode[@]}" --min-free-gib 999999)
 reject existing-empty 'build directory marker' "${build[@]}" --build-dir "$tmp/empty"
 reject new-root 'GiB free; need' "${build[@]}" --build-dir "$tmp/new"
-assert_file "$tmp/new/.wine-cx-arm64"
+assert_file "$tmp/new/$native_marker"
 mkdir -p "$tmp/new/work/pe" "$tmp/new/work/macos" "$tmp/new/logs"
 ln -s "$tmp/outside" "$tmp/new/work/tmp"
 reject nested-dir 'unsafe symlink' "${build[@]}" --build-dir "$tmp/new"
