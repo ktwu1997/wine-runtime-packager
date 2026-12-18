@@ -20,6 +20,7 @@ Usage: build-wine-cx-arm64.sh [--arch arm64|x86_64] [--build-dir DIR] [--jobs N]
                               [--source-archive FILE] [--install-deps] [--pe-only] [--clean]
        build-wine-cx-arm64.sh [--arch arm64|x86_64] --audit-package DIR
        build-wine-cx-arm64.sh [--arch arm64|x86_64] --print-config
+       build-wine-cx-arm64.sh --print-formulae
 
   --arch ARCH            Target architecture for native macOS builds (default: arm64).
   --build-dir DIR        Absolute, symlink-free working and output directory.
@@ -33,6 +34,7 @@ Usage: build-wine-cx-arm64.sh [--arch arm64|x86_64] [--build-dir DIR] [--jobs N]
   --clean                Remove build intermediates. Keep verified archives, logs and out/.
   --audit-package DIR    Verify the extracted wine-cx directory's Mach-O paths and signatures.
   --print-config         Print the architecture, Homebrew prefix and archive names without building.
+  --print-formulae       Print the direct Homebrew dependency list, one formula per line.
 HELP
 }
 
@@ -63,6 +65,7 @@ while (($#)); do
             esac
             shift 2 ;;
         --print-config) print_config=true; shift ;;
+        --print-formulae) printf '%s\n' "${formulae[@]}"; exit ;;
         --install-deps) install_deps=true; shift ;;
         --pe-only) pe_only=true; shift ;;
         --clean) clean=true; shift ;;
