@@ -608,7 +608,19 @@ check_package() {
         perl -e 'alarm shift; exec @ARGV or die "exec: $!\n"' 900 \
         "$prefix/bin/wine" wineboot --init || status=$?
     WINEPREFIX=$smoke_prefix "$prefix/bin/wineserver" -k 2>/dev/null || true
-    ((status == 0)) || die "wineboot --init failed with status $status"
+    if ((status != 0)); then
+        # Rerun with loader and module tracing so the failure is visible in CI.
+        rm -rf -- "$smoke_prefix"
+        WINEPREFIX=$smoke_prefix WINEDLLOVERRIDES="mscoree=;mshtml=" \
+            WINEDEBUG=err+all,warn+module,+loaddll,+process,+seh,+virtual \
+            perl -e 'alarm shift; exec @ARGV or die "exec: $!\n"' 300 \
+            "$prefix/bin/wine" wineboot --init >"$logs/wineboot-trace.out" 2>&1 || true
+        WINEPREFIX=$smoke_prefix "$prefix/bin/wineserver" -k 2>/dev/null || true
+        head -n 80 "$logs/wineboot-trace.out"
+        printf '...\n'
+        tail -n 120 "$logs/wineboot-trace.out"
+        die "wineboot --init failed with status $status"
+    fi
     [[ -f $smoke_prefix/system.reg ]] || die "wineboot --init did not create a prefix"
     printf 'wineboot --init created a prefix\n'
 }
