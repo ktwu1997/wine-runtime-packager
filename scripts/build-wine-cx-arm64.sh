@@ -6,7 +6,7 @@ cx_sha=ac99c8ca4b3848f3e81784135f023df266b61c2345726ea55a50b3e030dd6872
 cx_archive=crossover-sources-$cx_version.tar.gz
 cx_url=https://media.codeweavers.com/pub/crossover/source/$cx_archive
 arm64_patch=0002-arm64-macos-host.patch
-arm64_patch_sha=32193248db9ff0f257e9c9cede265f596b16c7e68654c1eea108ab5ac0f59e94
+arm64_patch_sha=c8842e71ddc7d494bc062f9a522f8d390086a1b790751728a8a5640e100fd9a6
 # Release digests are published in the assets API. LLVM 23.1 includes ARM64EC and ARM64X.
 # https://github.com/mstorsjo/llvm-mingw/releases/tag/20260922
 # https://api.github.com/repos/mstorsjo/llvm-mingw/releases/tags/20260922
@@ -596,6 +596,32 @@ check_package() {
     fi
     printf 'GStreamer ranks: vtdec_hw=%s, vtdec=%s, avdec_h264=%s\n' "$hw_rank" "$vt_rank" "$av_rank"
     "$prefix/bin/wine" --version
+    check_loader_layout "$prefix/lib/wine/aarch64-unix/wine"
+    # --version never runs the Unix loader, so start a real prefix.
+    local smoke_prefix=$work/smoke-prefix status=0
+    rm -rf -- "$smoke_prefix"
+    WINEPREFIX=$smoke_prefix WINEDEBUG=-all WINEDLLOVERRIDES="mscoree=;mshtml=" \
+        perl -e 'alarm shift; exec @ARGV or die "exec: $!\n"' 900 \
+        "$prefix/bin/wine" wineboot --init || status=$?
+    WINEPREFIX=$smoke_prefix "$prefix/bin/wineserver" -k 2>/dev/null || true
+    ((status == 0)) || die "wineboot --init failed with status $status"
+    [[ -f $smoke_prefix/system.reg ]] || die "wineboot --init did not create a prefix"
+    printf 'wineboot --init created a prefix\n'
+}
+check_loader_layout() {
+    # arm64 macOS kills executables with a __PAGEZERO under 4 GiB or 4 KiB-aligned segments.
+    otool -l "$1" | perl -ne '
+        $segment = $1 if /^\s*segname (\S+)/;
+        $address = hex $1 if /^\s*vmaddr (0x[0-9a-f]+)/;
+        if (/^\s*vmsize (0x[0-9a-f]+)/) {
+            if ($segment eq "__PAGEZERO") { $pagezero = hex $1 }
+            elsif ($address % 16384) { warn "misaligned segment $segment\n"; $bad = 1 }
+        }
+        END {
+            if ($pagezero < 4294967296) { warn "__PAGEZERO is smaller than 4 GiB\n"; $bad = 1 }
+            exit $bad;
+        }' || die "the Unix loader has a layout that arm64 macOS rejects: $1"
+    printf 'Unix loader layout: 4 GiB __PAGEZERO, 16 KiB segment alignment\n'
 }
 element_rank() {
     "$prefix/bin/gst-inspect-1.0" "$1" |

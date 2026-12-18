@@ -9,7 +9,7 @@ copyright and license notices are preserved in the corresponding source.
 [CodeWeavers source page](https://www.codeweavers.com/crossover/source)
 
 - [CrossOver 26.3.0 source archive](https://media.codeweavers.com/pub/crossover/source/crossover-sources-26.3.0.tar.gz), SHA-256 `ac99c8ca4b3848f3e81784135f023df266b61c2345726ea55a50b3e030dd6872`.
-- arm64 macOS host patch `packager/patches/wine/0002-arm64-macos-host.patch` in the corresponding source, SHA-256 `32193248db9ff0f257e9c9cede265f596b16c7e68654c1eea108ab5ac0f59e94`.
+- arm64 macOS host patch `packager/patches/wine/0002-arm64-macos-host.patch` in the corresponding source, SHA-256 `c8842e71ddc7d494bc062f9a522f8d390086a1b790751728a8a5640e100fd9a6`.
 
 ## Homebrew libraries and GStreamer
 

@@ -25,3 +25,33 @@
 +#if defined(__x86_64__) || defined(__aarch64__)
 
  #include "config.h"
+--- a/configure.ac
++++ b/configure.ac
+@@ -945,7 +945,11 @@
+         AC_CHECK_HEADERS(AVFoundation/AVFoundation.h)
+     AC_LANG_POP([Objective C])
+ 
+-    WINELOADER_LDFLAGS="-Wl,-segalign,0x1000,-pagezero_size,0x1000,-sectcreate,__TEXT,__info_plist,loader/wine_info.plist"
++    WINELOADER_LDFLAGS="-Wl,-sectcreate,__TEXT,__info_plist,loader/wine_info.plist"
++    dnl arm64 macOS kills executables with a small __PAGEZERO or 4 KiB segment alignment.
++    case $HOST_ARCH in
++      i386|x86_64) WINELOADER_LDFLAGS="$WINELOADER_LDFLAGS -Wl,-segalign,0x1000,-pagezero_size,0x1000" ;;
++    esac
+ 
+     case $HOST_ARCH in
+       i386) wine_use_preloader=yes ;;
+--- a/configure
++++ b/configure
+@@ -11788,7 +11788,11 @@
+ ac_compiler_gnu=$ac_cv_c_compiler_gnu
+ 
+ 
+-    WINELOADER_LDFLAGS="-Wl,-segalign,0x1000,-pagezero_size,0x1000,-sectcreate,__TEXT,__info_plist,loader/wine_info.plist"
++    WINELOADER_LDFLAGS="-Wl,-sectcreate,__TEXT,__info_plist,loader/wine_info.plist"
++    # arm64 macOS kills executables with a small __PAGEZERO or 4 KiB segment alignment.
++    case $HOST_ARCH in
++      i386|x86_64) WINELOADER_LDFLAGS="$WINELOADER_LDFLAGS -Wl,-segalign,0x1000,-pagezero_size,0x1000" ;;
++    esac
+ 
+     case $HOST_ARCH in
+       i386) wine_use_preloader=yes ;;
