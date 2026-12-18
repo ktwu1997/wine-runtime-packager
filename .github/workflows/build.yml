@@ -2,12 +2,19 @@ name: Build Wine runtime for macOS
 
 on:
   workflow_dispatch:
+    inputs:
+      arch:
+        description: Architectures to build
+        type: choice
+        default: both
+        options: [both, arm64, x86_64]
 
 permissions:
   contents: read
 
 jobs:
   wine:
+    if: inputs.arch != 'x86_64'
     runs-on: macos-15
     timeout-minutes: 360
     env:
@@ -52,6 +59,7 @@ jobs:
           retention-days: 14
 
   wine-x86_64:
+    if: inputs.arch != 'arm64'
     runs-on: macos-15-intel
     timeout-minutes: 360
     env:
