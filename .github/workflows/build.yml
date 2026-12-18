@@ -20,7 +20,16 @@ jobs:
         run: |
           build_dir="$(mktemp -d "$(cd "$RUNNER_TEMP" && pwd -P)/wine-runtime.XXXXXX")/work"
           printf 'WINE_OUTPUT_DIR=%s\n' "$build_dir/out" >> "$GITHUB_ENV"
+          printf 'WINE_LOG_DIR=%s\n' "$build_dir/logs" >> "$GITHUB_ENV"
           bash scripts/build-wine-cx-arm64.sh --build-dir "$build_dir" --min-free-gib 15 --jobs 3
+      - name: Upload build logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wine-runtime-arm64-logs-${{ github.sha }}
+          path: ${{ env.WINE_LOG_DIR }}/*.out
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Upload corresponding source
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

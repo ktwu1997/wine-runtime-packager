@@ -441,6 +441,10 @@ run_logged() {
     printf '%s completed in %s seconds\n' "$1" "$(($(date +%s) - start))"
 }
 
+in_subshell() {
+    ( "$@" )
+}
+
 fresh_log() {
     # Reopening a resumed log would also truncate any hard links to it.
     rm -f -- "$1" || die "could not replace log: $1"
@@ -629,7 +633,8 @@ element_rank() {
             print substr($0, RSTART + 1, RLENGTH - 2)
         }'
 }
-run_logged "$logs/check-package.out" check_package
+# A subshell keeps die inside check_package from skipping the log tail.
+run_logged "$logs/check-package.out" in_subshell check_package
 
 archive_base=wine-runtime-$cx_version-macos-arm64
 archive=$archive_base-binary.tar.xz
