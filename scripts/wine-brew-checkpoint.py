@@ -66,7 +66,12 @@ def collect(prefix, checkpoint, log, started):
     if not kegs:
         return 0
 
-    members = sorted(kegs.union(prefix_state(prefix, kegs, started)))
+    members = sorted(
+        member for member in kegs.union(prefix_state(prefix, kegs, started))
+        # A member under a symlinked directory is already covered by that link, and
+        # bsdtar refuses to extract through it.
+        if not any((prefix / parent).is_symlink() for parent in member.parents if parent != Path("."))
+    )
     checkpoint.mkdir(parents=True, exist_ok=True)
     pending = checkpoint / "homebrew.pending.tar.gz"
     subprocess.run(
@@ -95,7 +100,9 @@ def main():
         archive = args.checkpoint / "homebrew.tar.gz"
         kegs = (args.checkpoint / "kegs.txt").read_text().splitlines()
         subprocess.run(
-            ["/usr/bin/tar", "-xzf", archive, "-C", args.prefix],
+            # -P lets bsdtar extract archives saved before members under symlinked
+            # directories were dropped.
+            ["/usr/bin/tar", "-xzPf", archive, "-C", args.prefix],
             check=True,
         )
         archive.unlink()
