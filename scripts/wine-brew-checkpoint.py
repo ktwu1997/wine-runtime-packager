@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import tarfile
 
 
 SHARED_DIRS = (
@@ -85,6 +86,33 @@ def collect(prefix, checkpoint, log, started):
     return len(kegs)
 
 
+def restore(prefix, archive):
+    # bsdtar aborts on the first path conflict. Older checkpoints can hold both a
+    # directory and a link for one path, so restore member by member: an existing
+    # real directory wins over an archived link, and everything else is replaced.
+    skipped = 0
+    with tarfile.open(archive, "r:gz") as tar:
+        for member in tar:
+            dest = prefix / member.name
+            if member.isdir():
+                if not dest.is_dir():
+                    if dest.is_symlink() or dest.exists():
+                        dest.unlink()
+                    dest.mkdir(parents=True)
+                continue
+            if dest.is_dir() and not dest.is_symlink():
+                skipped += 1
+                continue
+            if dest.is_symlink() or dest.exists():
+                dest.unlink()
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if member.issym():
+                os.symlink(member.linkname, dest)
+            else:
+                tar.extract(member, prefix, filter="fully_trusted")
+    return skipped
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("prefix", type=Path)
@@ -99,13 +127,10 @@ def main():
     if args.command == "restore":
         archive = args.checkpoint / "homebrew.tar.gz"
         kegs = (args.checkpoint / "kegs.txt").read_text().splitlines()
-        subprocess.run(
-            # -P lets bsdtar extract archives saved before members under symlinked
-            # directories were dropped.
-            ["/usr/bin/tar", "-xzPf", archive, "-C", args.prefix],
-            check=True,
-        )
+        skipped = restore(args.prefix, archive)
         archive.unlink()
+        if skipped:
+            print(f"Kept {skipped} existing directories in place of archived links")
         print(f"Restored {len(kegs)} Homebrew kegs")
     else:
         print(collect(args.prefix, args.checkpoint, args.log, args.start_marker.stat().st_ctime_ns))
