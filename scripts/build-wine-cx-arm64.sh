@@ -8,7 +8,7 @@ cx_url=https://media.codeweavers.com/pub/crossover/source/$cx_archive
 wine_patches=(0002-arm64-macos-host.patch 0003-macos-dock-and-game-mode.patch)
 wine_patch_shas=(
     691fc7076b3ee2431a296990895883a9b2f41538e4301712add63ce933e9c9c9
-    8874747dd8db275481973be4c453aa8ec9c44aedb09a270508ff6dc4035fd259
+    d8de338c560732f0e24aec77d97cf6d5b1e07fc4c8588f291f28abce5840488f
 )
 # Release digests are published in the assets API. LLVM 23.1 includes ARM64EC and ARM64X.
 # https://github.com/mstorsjo/llvm-mingw/releases/tag/20260922

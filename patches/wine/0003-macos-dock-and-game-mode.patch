@@ -33,7 +33,7 @@
  /* CW HACK 22144 */
  #ifdef __APPLE__
  /* This is the same "exe path to display name" algorithm used in
-@@ -537,166 +542,404 @@
+@@ -537,166 +542,409 @@
   */
  static char *extract_exe_name(const char *exe_path)
  {
@@ -318,19 +318,24 @@
 +    struct wine_loader_target targets[2];
 +};
 +
++/* WINEMAC_LOADER_ALIAS selects how a process is named for macOS: "bundle"
++ * (default) runs it from a per-executable app bundle, "flat" from a plain
++ * alias named after the executable, and "none" from the loader itself. */
 +static void prepare_loader_target(struct wine_loader_target *target, const char *loader, const char *exe_name)
 +{
 +    char tempdir[PATH_MAX], linkpath[PATH_MAX];
-+    const char *path = loader;
++    const char *path = loader, *mode = getenv("WINEMAC_LOADER_ALIAS");
 +
 +    target->loader = loader;
 +#ifdef HAVE_WINE_PRELOADER
 +    if (asprintf(&target->preloader, "%s-preloader", loader) != -1) path = target->preloader;
 +    else target->preloader = NULL;
 +#endif
++    if (mode && !strcmp(mode, "none")) return;
 +    if (!exe_name || !strcasecmp(exe_name, "ntdll.so") ||
 +        !create_tempdir(path, tempdir, sizeof(tempdir))) return;
-+    if (create_bundle_link(path, tempdir, exe_name, linkpath, sizeof(linkpath)))
++    if (!(mode && !strcmp(mode, "flat")) &&
++        create_bundle_link(path, tempdir, exe_name, linkpath, sizeof(linkpath)))
 +        target->bundle = strdup(linkpath);
 +    if ((size_t)snprintf(linkpath, sizeof(linkpath), "%s/%s", tempdir, exe_name) < sizeof(linkpath) &&
 +        link_loader(path, linkpath))
@@ -548,7 +553,7 @@
      return STATUS_INVALID_IMAGE_FORMAT;
  }
 
-@@ -706,7 +949,7 @@
+@@ -706,7 +954,7 @@
   *
   * argv[0] and argv[1] must be reserved for the preloader and loader respectively.
   */
@@ -557,7 +562,7 @@
  {
      WORD machine = pe_info->machine;
      ULONGLONG res_start = pe_info->base;
-@@ -725,8 +968,9 @@
+@@ -725,8 +973,9 @@
      putenv( preloader_reserve );
      putenv( socket_env );
 
@@ -568,7 +573,7 @@
 
 
  /***********************************************************************
-@@ -2525,26 +2769,61 @@
+@@ -2525,26 +2774,61 @@
      WORD machine = current_machine;
      char **new_argv;
 
