@@ -115,8 +115,22 @@ jobs:
           build_dir="$build_root/work"
           printf 'WINE_OUTPUT_DIR=%s\n' "$build_dir/out" >> "$GITHUB_ENV"
           printf 'WINE_BUILD_ROOT=%s\n' "$build_root" >> "$GITHUB_ENV"
+          # A restored checkpoint can hold kegs older than the current recipes, and the
+          # source package must match the recipe. Rebuild those kegs first; the output
+          # goes to build.out so the checkpoint keeps the new kegs.
+          direct=() stale=()
+          while IFS= read -r f; do direct+=("$f"); done < <(bash scripts/build-wine-cx-arm64.sh --print-formulae)
+          while IFS= read -r f; do stale+=("$f"); done < <(comm -12 \
+            <({ brew deps --union --formula --include-build "${direct[@]}"; printf '%s\n' "${direct[@]}"; } | sort -u) \
+            <(brew outdated --quiet --formula | sort -u))
+          : > "$build_root/build.out"
+          if (( ${#stale[@]} )); then
+            printf 'Rebuilding checkpoint kegs older than their recipes: %s\n' "${stale[*]}" | tee -a "$build_root/build.out"
+            HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 HOMEBREW_NO_INSTALL_CLEANUP=1 \
+              brew upgrade --build-from-source --formula "${stale[@]}" 2>&1 | tee -a "$build_root/build.out"
+          fi
           bash scripts/build-wine-cx-arm64.sh --arch x86_64 --build-dir "$build_dir" --min-free-gib 12 --jobs 3 \
-            2>&1 | tee "$build_root/build.out"
+            2>&1 | tee -a "$build_root/build.out"
       - name: Collect completed Homebrew kegs
         id: brew-collect
         if: always() && env.WINE_BUILD_ROOT != ''
