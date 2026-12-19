@@ -54,7 +54,7 @@ targets for development.
 | File | Contents |
 | --- | --- |
 | `wine-runtime-26.3.0-macos-<arch>-binary.tar.xz` | `wine-cx/` with `bin/wine`, `bin/wineserver`, libraries, GStreamer plugins and scanner, and license and build information. |
-| `wine-runtime-26.3.0-macos-<arch>-sources.tar.xz` | `corresponding-source/` with Wine, the packager and patch, Homebrew recipes and sources, and compiler runtime sources. |
+| `wine-runtime-26.3.0-macos-<arch>-sources.tar.xz` | `corresponding-source/` with Wine, the packager and patches, Homebrew recipes and sources, and compiler runtime sources. |
 | `SHA256SUMS` | SHA-256 digests for both archives. |
 
 ## Run Wine

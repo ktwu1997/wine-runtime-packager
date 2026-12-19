@@ -1,0 +1,462 @@
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -540,7 +540,7 @@
+     char *exe_name, *exe_path_copy, *p, *ret;
+     size_t exe_name_len;
+
+-    exe_path_copy = strdup(exe_path);
++    if (!(exe_path_copy = strdup(exe_path))) return NULL;
+     exe_name = exe_path_copy;
+
+     if ((p = strrchr(exe_name, '\\'))) exe_name = p + 1;
+@@ -562,91 +562,192 @@
+     return ret;
+ }
+
+-/* Returns a path to $TMPDIR/winetemp-<wineloader_inode>-<wineloader_size_in_bytes>-<wineloader_mtime_sec>-<-wineloader_mtime_nsec>
+- * The intention is that all links to the same wineloader will go in the same directory, and a different directory
+- * will be used if wineloader is updated or modified.
+- */
+-static char *create_tempdir(const char *wineloader_path)
++static BOOL make_loader_directory(const char *path)
+ {
+-    char *str, *ntdll, *p, *tempdir = malloc(MAX_PATH);
+     struct stat st;
+-    size_t n;
+
+-    if (!confstr(_CS_DARWIN_USER_TEMP_DIR, tempdir, MAX_PATH))
+-        goto fail;
++    if (!mkdir(path, 0700)) return TRUE;
++    return errno == EEXIST && !lstat(path, &st) && S_ISDIR(st.st_mode) &&
++           st.st_uid == geteuid() && !(st.st_mode & 0022);
++}
+
+-    if (stat(wineloader_path, &st))
+-        goto fail;
++/* All aliases of an unchanged loader share a temporary directory. */
++static BOOL create_tempdir(const char *wineloader_path, char *tempdir, size_t size)
++{
++    char ntdll[PATH_MAX], linkpath[PATH_MAX], *p;
++    struct stat st;
++    size_t n;
++    int len;
+
+-    if (!asprintf(&str, "/winetemp-%llu-%llu-%lu-%lu/", st.st_ino, st.st_size, st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec))
+-        goto fail;
++    n = confstr(_CS_DARWIN_USER_TEMP_DIR, tempdir, size);
++    if (n <= 1 || n > size || stat(wineloader_path, &st)) return FALSE;
++    n--;  /* Exclude the terminator. */
++    if (tempdir[n - 1] == '/') n--;
++    len = snprintf(tempdir + n, size - n, "/winetemp-%llu-%llu-%ld-%ld",
++                   (unsigned long long)st.st_ino, (unsigned long long)st.st_size,
++                   (long)st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec);
++    if ((size_t)len >= size - n || !make_loader_directory(tempdir)) return FALSE;
+
+-    n = strlcat(tempdir, str, MAX_PATH);
+-    free(str);
+-    if (n >= MAX_PATH)
+-        goto fail;
++    if (strlcpy(ntdll, wineloader_path, sizeof(ntdll)) < sizeof(ntdll) &&
++        (p = strrchr(ntdll, '/')))
++    {
++        *p = 0;
++        if (strlcat(ntdll, "/ntdll.so", sizeof(ntdll)) < sizeof(ntdll) &&
++            (size_t)snprintf(linkpath, sizeof(linkpath), "%s/ntdll.so", tempdir) < sizeof(linkpath))
++            symlink(ntdll, linkpath);
++    }
++    return TRUE;
++}
+
+-    /* mkdir may fail if the directory already exists but that's ok */
+-    mkdir(tempdir, 0700);
++static CFDataRef create_loader_plist(const char *exe_name)
++{
++    const void *keys[] =
++    {
++        CFSTR("CFBundleAllowMixedLocalizations"), CFSTR("CFBundleDevelopmentRegion"),
++        CFSTR("CFBundleExecutable"), CFSTR("CFBundleIdentifier"), CFSTR("CFBundleInfoDictionaryVersion"),
++        CFSTR("CFBundleName"), CFSTR("CFBundlePackageType"), CFSTR("CFBundleShortVersionString"),
++        CFSTR("CFBundleSignature"), CFSTR("CFBundleVersion"), CFSTR("NSPrincipalClass"),
++        CFSTR("LSUIElement"), CFSTR("LSApplicationCategoryType"), CFSTR("LSSupportsGameMode"),
++    };
++    const void *values[] =
++    {
++        kCFBooleanTrue, CFSTR("English"), NULL, NULL, CFSTR("6.0"), NULL, CFSTR("APPL"),
++        CFSTR(PACKAGE_VERSION), CFSTR("????"), CFSTR(PACKAGE_VERSION), CFSTR("WineApplication"),
++        CFSTR("1"), CFSTR("public.app-category.games"), kCFBooleanTrue,
++    };
++    static const char id_prefix[] = "org.winehq.wine.";
++    char bundle_id[sizeof(id_prefix) + NAME_MAX], *p;
++    CFStringRef name, id;
++    CFDictionaryRef dict;
++    CFDataRef data = NULL;
+
+-    ntdll = malloc( strlen(wineloader_path) + sizeof("/ntdll.so") );
+-    strcpy( ntdll, wineloader_path );
+-    if ((p = strrchr( ntdll, '/' ))) *p = 0;
+-    strcat( ntdll, "/ntdll.so" );
+-    asprintf( &str, "%s/ntdll.so", tempdir );
+-    symlink( ntdll, str );
+-    free( str );
+-    free( ntdll);
+-    return tempdir;
++    if ((size_t)snprintf(bundle_id, sizeof(bundle_id), "%s%s", id_prefix, exe_name) >= sizeof(bundle_id))
++        return NULL;
++    for (p = bundle_id + sizeof(id_prefix) - 1; *p; ++p)
++    {
++        if (*p >= 'A' && *p <= 'Z') *p += 'a' - 'A';
++        else if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '.' || *p == '-'))
++            *p = '-';
++    }
+
+-fail:
+-    free(tempdir);
+-    return NULL;
++    if (!(name = CFStringCreateWithCString(NULL, exe_name, kCFStringEncodingUTF8))) return NULL;
++    if ((id = CFStringCreateWithCString(NULL, bundle_id, kCFStringEncodingASCII)))
++    {
++        values[2] = values[5] = name;
++        values[3] = id;
++        if ((dict = CFDictionaryCreate(NULL, keys, values, ARRAY_SIZE(keys),
++                                       &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks)))
++        {
++            data = CFPropertyListCreateData(NULL, dict, kCFPropertyListXMLFormat_v1_0, 0, NULL);
++            CFRelease(dict);
++        }
++        CFRelease(id);
++    }
++    CFRelease(name);
++    return data;
+ }
+
+-
+-static char *create_preloader_link(const char *wineloader_path, const char *exe_name)
++static BOOL write_loader_plist(const char *contents, const char *exe_name)
+ {
++    char plist[PATH_MAX], temp[PATH_MAX];
++    CFDataRef data;
++    size_t size;
+     struct stat st;
+-    char *linkpath = create_tempdir(wineloader_path);
++    FILE *file;
++    int fd;
++    BOOL ret = FALSE;
++
++    if ((size_t)snprintf(plist, sizeof(plist), "%s/Info.plist", contents) >= sizeof(plist)) return FALSE;
++    if (!lstat(plist, &st)) return S_ISREG(st.st_mode) && !access(plist, R_OK);
++    if ((size_t)snprintf(temp, sizeof(temp), "%s/Info.plist.XXXXXX", contents) >= sizeof(temp)) return FALSE;
++    if (!(data = create_loader_plist(exe_name))) return FALSE;
+
+-    if (!linkpath)
+-        return NULL;
++    if ((fd = mkstemp(temp)) != -1)
++    {
++        if ((file = fdopen(fd, "wb")))
++        {
++            size = CFDataGetLength(data);
++            ret = fwrite(CFDataGetBytePtr(data), 1, size, file) == size;
++            if (fclose(file)) ret = FALSE;
++            if (ret) ret = !rename(temp, plist);
++        }
++        else close(fd);
++        if (!ret) unlink(temp);
++    }
++    CFRelease(data);
++    return ret;
++}
++
++static BOOL link_loader(const char *wineloader_path, const char *linkpath)
++{
++    struct stat st;
+
+-    if (strlcat(linkpath, exe_name, MAX_PATH) >= MAX_PATH)
+-        goto fail;
++    /* Try a hard link before a symlink to avoid the Dock's alias arrow. */
++    if (!stat(linkpath, &st)) return S_ISREG(st.st_mode) && !access(linkpath, X_OK);
++    if (!link(wineloader_path, linkpath) || !symlink(wineloader_path, linkpath)) return TRUE;
++    /* Another launch may have created the link since stat(). */
++    return !stat(linkpath, &st) && S_ISREG(st.st_mode) && !access(linkpath, X_OK);
++}
+
+-    /* If the link already exists, use it (if it's in this dir, it points to the right place). */
+-    if (!stat(linkpath, &st))
+-        return linkpath;
++static BOOL create_bundle_link(const char *wineloader_path, const char *tempdir, const char *exe_name,
++                               char *linkpath, size_t size)
++{
++    char bundle[PATH_MAX], contents[PATH_MAX], macos[PATH_MAX], ntdll[PATH_MAX];
+
+-    /* Try a hard link first, to avoid the little "alias" arrow that the Dock puts on the icon.
+-     * But if that fails, fall back to a symlink.
+-     */
+-    if (!link(wineloader_path, linkpath) || !symlink(wineloader_path, linkpath))
+-        return linkpath;
++    if ((size_t)snprintf(bundle, sizeof(bundle), "%s/%s.app", tempdir, exe_name) >= sizeof(bundle) ||
++        (size_t)snprintf(contents, sizeof(contents), "%s/Contents", bundle) >= sizeof(contents) ||
++        (size_t)snprintf(macos, sizeof(macos), "%s/MacOS", contents) >= sizeof(macos) ||
++        (size_t)snprintf(linkpath, size, "%s/%s", macos, exe_name) >= size ||
++        !make_loader_directory(bundle) || !make_loader_directory(contents) || !make_loader_directory(macos))
++        return FALSE;
++
++    /* The loader resolves ntdll.so beside the executable when it is hard-linked. */
++    if ((size_t)snprintf(ntdll, sizeof(ntdll), "%s/ntdll.so", macos) >= sizeof(ntdll)) return FALSE;
++    symlink("../../../ntdll.so", ntdll);
++    if (access(ntdll, R_OK) || !write_loader_plist(contents, exe_name)) return FALSE;
+
+-fail:
+-    free(linkpath);
+-    return NULL;
++    return link_loader(wineloader_path, linkpath);
+ }
+
+-static void replace_wineloader_path_with_link(char **wineloader_path, const char *image_path)
++static void exec_loader_path(char **argv, char *path, BOOL preloader)
+ {
+-    char *app_name = extract_exe_name(image_path);
+-    if (app_name)
++    char *original = argv[0];
++
++    argv[0] = path;
++    if (preloader)
+     {
+-        char *preloader_path = create_preloader_link(*wineloader_path, app_name);
+-        if (preloader_path)
++        posix_spawnattr_t attr;
++
++        if (!posix_spawnattr_init(&attr))
+         {
+-            free(*wineloader_path);
+-            *wineloader_path = preloader_path;
++            if (!posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETEXEC | _POSIX_SPAWN_DISABLE_ASLR))
++                posix_spawn(NULL, path, NULL, &attr, argv, *_NSGetEnviron());
++            posix_spawnattr_destroy(&attr);
+         }
++    }
++    execv(path, argv);
++    argv[0] = original;
++}
++
++static void exec_loader_links(char **argv, const char *image_path, BOOL preloader)
++{
++    char tempdir[PATH_MAX], linkpath[PATH_MAX];
++    char *exe_name = extract_exe_name(image_path);
+
+-        /* Pass the app name to the preloader through an env var. */
+-        setenv("WINEPRELOADERAPPNAME", app_name, 1);
+-        free(app_name);
++    if (!exe_name) return;
++    if (create_tempdir(argv[0], tempdir, sizeof(tempdir)))
++    {
++        setenv("WINEPRELOADERAPPNAME", exe_name, 1);
++        if (create_bundle_link(argv[0], tempdir, exe_name, linkpath, sizeof(linkpath)))
++            exec_loader_path(argv, linkpath, preloader);
++
++        /* Keep CrossOver's WINEDLLPATH requirement for the flat non-preloader link. */
++        if ((preloader || getenv("WINEDLLPATH")) &&
++            (size_t)snprintf(linkpath, sizeof(linkpath), "%s/%s", tempdir, exe_name) < sizeof(linkpath) &&
++            link_loader(argv[0], linkpath))
++            exec_loader_path(argv, linkpath, preloader);
+     }
++    free(exe_name);
+ }
+ #endif
+
+@@ -656,33 +757,17 @@
+ #ifdef HAVE_WINE_PRELOADER
+     asprintf( &argv[0], "%s-preloader", argv[1] );
+ #ifdef __APPLE__
+-    {
+-        posix_spawnattr_t attr;
+-
+-        /* CW HACK 22144: Create and exec a more descriptively-named link to the preloader,
+-         * which will show up as the icon name in the Dock. */
+-        replace_wineloader_path_with_link( &(argv[0]), image_path );
+-
+-        posix_spawnattr_init( &attr );
+-        posix_spawnattr_setflags( &attr, POSIX_SPAWN_SETEXEC | _POSIX_SPAWN_DISABLE_ASLR );
+-        posix_spawn( NULL, argv[0], NULL, &attr, argv, *_NSGetEnviron() );
+-        posix_spawnattr_destroy( &attr );
+-    }
+-#endif
++    exec_loader_links(argv, image_path, TRUE);
++    exec_loader_path(argv, argv[0], TRUE);
++#else
+     execv( argv[0], argv );
++#endif
+     free( argv[0] );
+ #endif
+
+ #if defined(__APPLE__) && !defined(HAVE_WINE_PRELOADER)
+-    /* CW HACK 22144: Create and exec a more descriptively-named link to the loader,
+-     * which will show up as the icon name in the Dock.
+-     * When the preloader is not being used, WINEDLLPATH needs to be set correctly for
+-     * the loader to find ntdll.so, so don't even attempt this unless WINEDLLPATH is set.
+-     */
+-    if (getenv("WINEDLLPATH"))
+-        replace_wineloader_path_with_link( &(argv[1]), image_path );
++    exec_loader_links(argv + 1, image_path, FALSE);
+ #endif
+-
+     execv( argv[1], argv + 1 );
+ }
+
+--- a/loader/main.c
++++ b/loader/main.c
+@@ -160,6 +160,9 @@
+ {
+     char *dir, *path, *p;
+     void *handle;
++#ifdef __APPLE__
++    char *resolved;
++#endif
+
+     if (!argv0) return NULL;
+     if (!(dir = realpath_dirname( argv0 ))) return NULL;
+@@ -169,7 +172,14 @@
+     else
+         path = build_path( dir, "ntdll.so" );
+
++#ifdef __APPLE__
++    /* A temporary app bundle points back to the installed ntdll and its dylibs. */
++    resolved = realpath( path, NULL );
++    handle = dlopen( resolved ? resolved : path, RTLD_NOW );
++    free( resolved );
++#else
+     handle = dlopen( path, RTLD_NOW );
++#endif
+     free( p );
+     free( dir );
+     free( path );
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -109,6 +109,9 @@
+
+
+ @interface WineApplicationController ()
++{
++    BOOL accessoryMenusInitialized;
++}
+
+ @property (readwrite, copy, nonatomic) NSEvent* lastFlagsChanged;
+ @property (copy, nonatomic) NSArray* cursorFrames;
+@@ -294,7 +297,14 @@
+
+     - (void) transformProcessToForeground:(BOOL)activateIfTransformed
+     {
+-        if ([NSApp activationPolicy] != NSApplicationActivationPolicyRegular)
++        /* Accessory apps still use Wine's normal menu setup and window activation. */
++        if (accessory_application && accessoryMenusInitialized)
++        {
++            if (activateIfTransformed)
++                [self tryToActivateIgnoringOtherApps:YES];
++            return;
++        }
++        if (accessory_application || [NSApp activationPolicy] != NSApplicationActivationPolicyRegular)
+         {
+             NSMenu* mainMenu;
+             NSMenu* submenu;
+@@ -303,6 +313,7 @@
+             NSMenuItem* item;
+
+             /* CW HACK 24141: Prevent dock icon creation for certain apps. */
++            if (!accessory_application)
+             {
+                 static NSArray *blacklistedProcesses;
+                 static dispatch_once_t onceToken;
+@@ -325,7 +336,14 @@
+                 }
+             }
+
+-            [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
++            if (accessory_application)
++            {
++                if ([NSApp activationPolicy] != NSApplicationActivationPolicyAccessory)
++                    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
++                accessoryMenusInitialized = YES;
++            }
++            else
++                [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+
+             if (activateIfTransformed)
+                 [self tryToActivateIgnoringOtherApps:YES];
+--- a/dlls/winemac.drv/cocoa_main.m
++++ b/dlls/winemac.drv/cocoa_main.m
+@@ -83,6 +83,8 @@
+         {
+             WineApplicationController* controller = [WineApplicationController sharedController];
+             [NSApp setWineController:controller];
++            if (accessory_application)
++                [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+             [controller computeEventTimeAdjustmentFromTicks:startup_info->tickcount uptime:startup_info->uptime_ns];
+             startup_info->success = TRUE;
+         }
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -146,6 +146,7 @@
+ extern bool retina_enabled;  /* Whether Retina mode is enabled via registry setting. */
+ extern bool retina_on;       /* Whether Retina mode is currently active (enabled and display is in default mode). */
+ extern bool enable_app_nap;
++extern bool accessory_application;
+
+ static inline CGRect cgrect_mac_from_win(CGRect rect)
+ {
+--- a/dlls/winemac.drv/macdrv_main.c
++++ b/dlls/winemac.drv/macdrv_main.c
+@@ -26,6 +26,8 @@
+
+ #include "config.h"
+
++#include <stdlib.h>
++
+ #include <Security/AuthSession.h>
+ #include <IOKit/pwr_mgt/IOPMLib.h>
+
+@@ -60,6 +62,7 @@
+ int gl_surface_mode = GL_SURFACE_IN_FRONT_OPAQUE;
+ bool retina_enabled = false;
+ bool enable_app_nap = false;
++bool accessory_application;
+
+ UINT64 app_icon_callback = 0;
+ UINT64 app_quit_request_callback = 0;
+@@ -276,6 +279,32 @@
+ }
+
+
++static bool is_accessory_application(const WCHAR *appname, DWORD len)
++{
++    const char *env = getenv("WINEMAC_ACCESSORY_EXES");
++    CFStringRef list, name;
++    CFArrayRef entries;
++    CFIndex i;
++    bool match = false;
++
++    if (!env || !*env || !len) return false;
++    if (!(list = CFStringCreateWithCString(NULL, env, kCFStringEncodingUTF8))) return false;
++    if ((name = CFStringCreateWithCharacters(NULL, appname, len)))
++    {
++        if ((entries = CFStringCreateArrayBySeparatingStrings(NULL, list, CFSTR(";"))))
++        {
++            for (i = 0; i < CFArrayGetCount(entries) && !match; i++)
++                match = CFStringCompare(name, CFArrayGetValueAtIndex(entries, i),
++                                        kCFCompareCaseInsensitive) == kCFCompareEqualTo;
++            CFRelease(entries);
++        }
++        CFRelease(name);
++    }
++    CFRelease(list);
++    return match;
++}
++
++
+ /***********************************************************************
+  *              setup_options
+  *
+@@ -297,6 +326,7 @@
+     if ((p = wcsrchr(appname, '/'))) appname = p + 1;
+     if ((p = wcsrchr(appname, '\\'))) appname = p + 1;
+     len = lstrlenW(appname);
++    accessory_application = is_accessory_application(appname, len);
+
+     if (len && len < MAX_PATH)
+     {

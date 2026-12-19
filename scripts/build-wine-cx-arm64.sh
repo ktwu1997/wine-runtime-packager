@@ -5,8 +5,11 @@ cx_version=26.3.0
 cx_sha=ac99c8ca4b3848f3e81784135f023df266b61c2345726ea55a50b3e030dd6872
 cx_archive=crossover-sources-$cx_version.tar.gz
 cx_url=https://media.codeweavers.com/pub/crossover/source/$cx_archive
-arm64_patch=0002-arm64-macos-host.patch
-arm64_patch_sha=691fc7076b3ee2431a296990895883a9b2f41538e4301712add63ce933e9c9c9
+wine_patches=(0002-arm64-macos-host.patch 0003-macos-dock-and-game-mode.patch)
+wine_patch_shas=(
+    691fc7076b3ee2431a296990895883a9b2f41538e4301712add63ce933e9c9c9
+    d4ff8f35409fd09d8b7bc7a3d6ec1b30387b359864ab046b4f57a9e4f5895987
+)
 # Release digests are published in the assets API. LLVM 23.1 includes ARM64EC and ARM64X.
 # https://github.com/mstorsjo/llvm-mingw/releases/tag/20260922
 # https://api.github.com/repos/mstorsjo/llvm-mingw/releases/tags/20260922
@@ -418,15 +421,20 @@ fi
 extract "$source_archive" "$source_root" sources/wine
 wine_src=$source_root/sources/wine
 
-patch_file=$script_dir/../patches/wine/$arm64_patch
-verify "$patch_file" "$arm64_patch_sha" || die "checksum mismatch for $patch_file"
-# A verified patch can already be present in a resumed source tree.
-if ! patch --dry-run -f -R -F0 -p1 -d "$wine_src" < "$patch_file" >/dev/null; then
-    patch --dry-run -f -F0 -p1 -d "$wine_src" < "$patch_file" ||
-        die "source does not match $arm64_patch with zero fuzz; use a fresh build directory"
-    patch -f -F0 -p1 -d "$wine_src" < "$patch_file" ||
-        die "could not apply $arm64_patch with zero fuzz; use a fresh build directory"
-fi
+patch_files=()
+for i in "${!wine_patches[@]}"; do
+    patch_name=${wine_patches[i]}
+    patch_file=$script_dir/../patches/wine/$patch_name
+    verify "$patch_file" "${wine_patch_shas[i]}" || die "checksum mismatch for $patch_file"
+    patch_files+=("$patch_file")
+    # A verified patch can already be present in a resumed source tree.
+    if ! patch --dry-run -f -R -F0 -p1 -d "$wine_src" < "$patch_file" >/dev/null; then
+        patch --dry-run -f -F0 -p1 -d "$wine_src" < "$patch_file" ||
+            die "source does not match $patch_name with zero fuzz; use a fresh build directory"
+        patch -f -F0 -p1 -d "$wine_src" < "$patch_file" ||
+            die "could not apply $patch_name with zero fuzz; use a fresh build directory"
+    fi
+done
 
 llvm_archive=llvm-mingw-$llvm_version-ucrt-$llvm_platform.tar.xz
 llvm_url=https://github.com/mstorsjo/llvm-mingw/releases/download/$llvm_version/$llvm_archive
@@ -506,7 +514,7 @@ fresh_log() {
 # on ordinary retries.
 temporary_file=$(mktemp "$obj/configuration.next.XXXXXX")
 {
-    printf '%s\n' "$cx_sha" "$arm64_patch_sha" "$llvm_sha" "$cc" "${CFLAGS:-}" "$CROSSCFLAGS" "${config[@]}"
+    printf '%s\n' "$cx_sha" "${wine_patch_shas[@]}" "$llvm_sha" "$cc" "${CFLAGS:-}" "$CROSSCFLAGS" "${config[@]}"
     if ! $pe_only; then
         for formula in "${formulae[@]}"; do brew list --versions "$formula"; done
         pkg-config --modversion "${pkg_modules[@]}"
@@ -605,7 +613,9 @@ cat > "$prefix/BUILD-INFO.txt" <<INFO
 Wine built from CodeWeavers CrossOver $cx_version source (LGPL-2.1-or-later)
 source: $cx_url
 source sha256: $cx_sha
-patch sha256 ($arm64_patch): $arm64_patch_sha
+$(for i in "${!wine_patches[@]}"; do
+    printf 'patch sha256 (%s): %s\n' "${wine_patches[i]}" "${wine_patch_shas[i]}"
+done)
 llvm-mingw: $llvm_version ($llvm_platform)
 llvm-mingw sha256: $llvm_sha
 Unix architecture: $unix_arch
@@ -740,7 +750,7 @@ mkdir -p "$sources/packager/scripts" "$sources/packager/patches/wine" "$sources/
 cp "$repo_dir/licenses/Unicode-3.0.txt" "$sources/packager/licenses/"
 cp "$script_dir/"{build-wine-cx-arm64.sh,wine-cx-macho.py,package-source.py} \
     "$sources/packager/scripts/"
-cp "$patch_file" "$sources/packager/patches/wine/"
+cp "${patch_files[@]}" "$sources/packager/patches/wine/"
 cp "$repo_dir/.github/workflows/build.yml" "$sources/packager/.github/workflows/"
 mkdir "$prefix/LICENSES"
 verify "$repo_dir/LICENSE" 20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95 ||
@@ -753,9 +763,10 @@ Follow THIRD-PARTY-NOTICES.md for equivalent source access and rebuild details.
 
 Wine source URL: $cx_url
 Wine source SHA-256: $cx_sha
-Patch: packager/patches/wine/$arm64_patch
-Patch SHA-256: $arm64_patch_sha
-Unpack sources/wine from wine/$cx_archive and apply the patch with patch -p1.
+$(for i in "${!wine_patches[@]}"; do
+    printf 'Patch: packager/patches/wine/%s\nPatch SHA-256: %s\n' "${wine_patches[i]}" "${wine_patch_shas[i]}"
+done)
+Unpack sources/wine from wine/$cx_archive and apply the patches in the order above with patch -p1.
 Cross compiler binary (build input): $llvm_url
 Cross compiler binary SHA-256: $llvm_sha
 
