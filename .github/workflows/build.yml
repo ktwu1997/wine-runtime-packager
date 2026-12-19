@@ -88,6 +88,21 @@ jobs:
       - name: Restore Homebrew kegs and links
         if: steps.brew-restore.outputs.cache-matched-key != ''
         run: python3 scripts/wine-brew-checkpoint.py /usr/local "$RUNNER_TEMP/wine-homebrew-cache" restore
+      - name: Remove runner Python links that block Homebrew Python
+        shell: bash
+        run: |
+          # The image links python.org's framework into /usr/local/bin. Those links stop
+          # `brew link python@3.x`, and then Homebrew's Python has no pip for later builds.
+          for link in /usr/local/bin/*; do
+            if [[ -L $link && $(readlink "$link") == */Library/Frameworks/Python.framework/* ]]; then
+              rm "$link"
+            fi
+          done
+          for keg in /usr/local/Cellar/python@3.*; do
+            [[ -d $keg ]] || continue
+            brew link --overwrite "${keg##*/}"
+            brew postinstall "${keg##*/}"
+          done
       - name: Build and verify both packages
         timeout-minutes: 320
         shell: bash
