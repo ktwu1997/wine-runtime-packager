@@ -1,15 +1,103 @@
 --- a/dlls/ntdll/unix/loader.c
 +++ b/dlls/ntdll/unix/loader.c
-@@ -540,7 +540,7 @@
-     char *exe_name, *exe_path_copy, *p, *ret;
-     size_t exe_name_len;
+@@ -32,6 +32,7 @@
+ #include <signal.h>
+ #include <spawn.h>
+ #include <string.h>
++#include <strings.h>
+ #include <stdlib.h>
+ #include <sys/types.h>
+ #include <sys/stat.h>
+@@ -502,10 +503,9 @@
+ /***********************************************************************
+  *           get_alternate_wineloader
+  */
+-char *get_alternate_wineloader( WORD machine )
++static char *get_alternate_wineloader_for_arch( WORD machine, const char *arch )
+ {
+-    const char *arch;
+-    BOOL force_wow64 = (arch = getenv( "WINEARCH" )) && !strcmp( arch, "wow64" );
++    BOOL force_wow64 = arch && !strcmp( arch, "wow64" );
+     char *ret = NULL;
+
+     if (is_win64)
+@@ -527,6 +527,11 @@
+     return ret;
+ }
+
++char *get_alternate_wineloader( WORD machine )
++{
++    return get_alternate_wineloader_for_arch( machine, getenv( "WINEARCH" ));
++}
++
+ /* CW HACK 22144 */
+ #ifdef __APPLE__
+ /* This is the same "exe path to display name" algorithm used in
+@@ -537,166 +542,404 @@
+  */
+ static char *extract_exe_name(const char *exe_path)
+ {
+-    char *exe_name, *exe_path_copy, *p, *ret;
+-    size_t exe_name_len;
++    const char *p;
 
 -    exe_path_copy = strdup(exe_path);
-+    if (!(exe_path_copy = strdup(exe_path))) return NULL;
-     exe_name = exe_path_copy;
+-    exe_name = exe_path_copy;
++    if ((p = strrchr(exe_path, '\\'))) exe_path = p + 1;
++    if ((p = strrchr(exe_path, '/'))) exe_path = p + 1;
++    if (strspn(exe_path, "0123456789abcdefABCDEF") == 32 && exe_path[32] == '.')
++        exe_path += 33;
++    if (!*exe_path || !strcmp(exe_path, ".") || !strcmp(exe_path, "..")) return NULL;
++    return strdup(exe_path);
++}
 
-     if ((p = strrchr(exe_name, '\\'))) exe_name = p + 1;
-@@ -562,91 +562,192 @@
+-    if ((p = strrchr(exe_name, '\\'))) exe_name = p + 1;
+-    if ((p = strrchr(exe_name, '/'))) exe_name = p + 1;
+-    if (strspn(exe_name, "0123456789abcdefABCDEF") == 32 &&
+-        exe_name[32] == '.')
+-        exe_name += 33;
+-    if ((p = strrchr(exe_name, '.')) && p != exe_name)
+-        exe_name_len = p - exe_name;
+-    else
+-        exe_name_len = strlen(exe_name);
++static BOOL make_loader_directory(const char *path)
++{
++    struct stat st;
+
+-    if (exe_name_len)
+-        ret = strdup(exe_name);
+-    else
+-        ret = NULL;
++    if (!mkdir(path, 0700)) return TRUE;
++    return errno == EEXIST && !lstat(path, &st) && S_ISDIR(st.st_mode) &&
++           st.st_uid == geteuid() && !(st.st_mode & 0022);
++}
++
++/* Replace an obsolete symlink without exposing a missing or partial link. */
++static BOOL ensure_loader_symlink(const char *target, const char *linkpath)
++{
++    char tempdir[PATH_MAX], path[PATH_MAX], existing[PATH_MAX];
++    const char *filename = strrchr(linkpath, '/');
++    ssize_t len;
++    BOOL ret = FALSE;
++
++    len = readlink(linkpath, existing, sizeof(existing));
++    if (len >= 0 && (size_t)len == strlen(target) && !memcmp(existing, target, len))
++        return TRUE;
++
++    if (!filename ||
++        (size_t)snprintf(tempdir, sizeof(tempdir), "%.*s/.wine-link.XXXXXX",
++                         (int)(filename - linkpath), linkpath) >= sizeof(tempdir) ||
++        !mkdtemp(tempdir))
++        return FALSE;
+
+-    free(exe_path_copy);
++    if ((size_t)snprintf(path, sizeof(path), "%s/link", tempdir) < sizeof(path) && !symlink(target, path))
++    {
++        ret = !rename(path, linkpath);
++        if (!ret) unlink(path);
++    }
++    rmdir(tempdir);
      return ret;
  }
 
@@ -18,57 +106,42 @@
 - * will be used if wineloader is updated or modified.
 - */
 -static char *create_tempdir(const char *wineloader_path)
-+static BOOL make_loader_directory(const char *path)
++/* Share the cache across renames of one installation, but keep separate
++ * directories for installations whose loaders happen to share an inode. */
++static BOOL create_tempdir(const char *wineloader_path, char *tempdir, size_t size)
  {
 -    char *str, *ntdll, *p, *tempdir = malloc(MAX_PATH);
-     struct stat st;
--    size_t n;
+-    struct stat st;
++    char loader_dir[PATH_MAX], ntdll[PATH_MAX], linkpath[PATH_MAX], *p;
++    struct stat loader, dir;
+     size_t n;
++    int len;
 
 -    if (!confstr(_CS_DARWIN_USER_TEMP_DIR, tempdir, MAX_PATH))
 -        goto fail;
-+    if (!mkdir(path, 0700)) return TRUE;
-+    return errno == EEXIST && !lstat(path, &st) && S_ISDIR(st.st_mode) &&
-+           st.st_uid == geteuid() && !(st.st_mode & 0022);
-+}
-
--    if (stat(wineloader_path, &st))
--        goto fail;
-+/* All aliases of an unchanged loader share a temporary directory. */
-+static BOOL create_tempdir(const char *wineloader_path, char *tempdir, size_t size)
-+{
-+    char ntdll[PATH_MAX], linkpath[PATH_MAX], *p;
-+    struct stat st;
-+    size_t n;
-+    int len;
-
--    if (!asprintf(&str, "/winetemp-%llu-%llu-%lu-%lu/", st.st_ino, st.st_size, st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec))
--        goto fail;
++    if (strlcpy(loader_dir, wineloader_path, sizeof(loader_dir)) >= sizeof(loader_dir) ||
++        !(p = strrchr(loader_dir, '/')))
++        return FALSE;
++    *p = 0;
++    if (stat(loader_dir, &dir) || stat(wineloader_path, &loader) ||
++        (size_t)snprintf(ntdll, sizeof(ntdll), "%s/ntdll.so", loader_dir) >= sizeof(ntdll) ||
++        access(ntdll, R_OK))
++        return FALSE;
++
 +    n = confstr(_CS_DARWIN_USER_TEMP_DIR, tempdir, size);
-+    if (n <= 1 || n > size || stat(wineloader_path, &st)) return FALSE;
++    if (n <= 1 || n > size) return FALSE;
 +    n--;  /* Exclude the terminator. */
 +    if (tempdir[n - 1] == '/') n--;
-+    len = snprintf(tempdir + n, size - n, "/winetemp-%llu-%llu-%ld-%ld",
-+                   (unsigned long long)st.st_ino, (unsigned long long)st.st_size,
-+                   (long)st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec);
++    len = snprintf(tempdir + n, size - n, "/winetemp-%llu-%llu-%llu-%llu-%ld-%ld",
++                   (unsigned long long)dir.st_dev, (unsigned long long)dir.st_ino,
++                   (unsigned long long)loader.st_ino, (unsigned long long)loader.st_size,
++                   (long)loader.st_mtimespec.tv_sec, (long)loader.st_mtimespec.tv_nsec);
 +    if ((size_t)len >= size - n || !make_loader_directory(tempdir)) return FALSE;
-
--    n = strlcat(tempdir, str, MAX_PATH);
--    free(str);
--    if (n >= MAX_PATH)
--        goto fail;
-+    if (strlcpy(ntdll, wineloader_path, sizeof(ntdll)) < sizeof(ntdll) &&
-+        (p = strrchr(ntdll, '/')))
-+    {
-+        *p = 0;
-+        if (strlcat(ntdll, "/ntdll.so", sizeof(ntdll)) < sizeof(ntdll) &&
-+            (size_t)snprintf(linkpath, sizeof(linkpath), "%s/ntdll.so", tempdir) < sizeof(linkpath))
-+            symlink(ntdll, linkpath);
-+    }
-+    return TRUE;
++
++    return (size_t)snprintf(linkpath, sizeof(linkpath), "%s/ntdll.so", tempdir) < sizeof(linkpath) &&
++           ensure_loader_symlink(ntdll, linkpath);
 +}
-
--    /* mkdir may fail if the directory already exists but that's ok */
--    mkdir(tempdir, 0700);
++
 +static CFDataRef create_loader_plist(const char *exe_name)
 +{
 +    const void *keys[] =
@@ -91,15 +164,8 @@
 +    CFDictionaryRef dict;
 +    CFDataRef data = NULL;
 
--    ntdll = malloc( strlen(wineloader_path) + sizeof("/ntdll.so") );
--    strcpy( ntdll, wineloader_path );
--    if ((p = strrchr( ntdll, '/' ))) *p = 0;
--    strcat( ntdll, "/ntdll.so" );
--    asprintf( &str, "%s/ntdll.so", tempdir );
--    symlink( ntdll, str );
--    free( str );
--    free( ntdll);
--    return tempdir;
+-    if (stat(wineloader_path, &st))
+-        goto fail;
 +    if ((size_t)snprintf(bundle_id, sizeof(bundle_id), "%s%s", id_prefix, exe_name) >= sizeof(bundle_id))
 +        return NULL;
 +    for (p = bundle_id + sizeof(id_prefix) - 1; *p; ++p)
@@ -109,9 +175,8 @@
 +            *p = '-';
 +    }
 
--fail:
--    free(tempdir);
--    return NULL;
+-    if (!asprintf(&str, "/winetemp-%llu-%llu-%lu-%lu/", st.st_ino, st.st_size, st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec))
+-        goto fail;
 +    if (!(name = CFStringCreateWithCString(NULL, exe_name, kCFStringEncodingUTF8))) return NULL;
 +    if ((id = CFStringCreateWithCString(NULL, bundle_id, kCFStringEncodingASCII)))
 +    {
@@ -127,28 +192,43 @@
 +    }
 +    CFRelease(name);
 +    return data;
- }
++}
 
+-    n = strlcat(tempdir, str, MAX_PATH);
+-    free(str);
+-    if (n >= MAX_PATH)
+-        goto fail;
 -
--static char *create_preloader_link(const char *wineloader_path, const char *exe_name)
+-    /* mkdir may fail if the directory already exists but that's ok */
+-    mkdir(tempdir, 0700);
+-
+-    ntdll = malloc( strlen(wineloader_path) + sizeof("/ntdll.so") );
+-    strcpy( ntdll, wineloader_path );
+-    if ((p = strrchr( ntdll, '/' ))) *p = 0;
+-    strcat( ntdll, "/ntdll.so" );
+-    asprintf( &str, "%s/ntdll.so", tempdir );
+-    symlink( ntdll, str );
+-    free( str );
+-    free( ntdll);
+-    return tempdir;
 +static BOOL write_loader_plist(const char *contents, const char *exe_name)
- {
++{
 +    char plist[PATH_MAX], temp[PATH_MAX];
 +    CFDataRef data;
 +    size_t size;
-     struct stat st;
--    char *linkpath = create_tempdir(wineloader_path);
++    struct stat st;
 +    FILE *file;
 +    int fd;
 +    BOOL ret = FALSE;
-+
+
+-fail:
+-    free(tempdir);
+-    return NULL;
 +    if ((size_t)snprintf(plist, sizeof(plist), "%s/Info.plist", contents) >= sizeof(plist)) return FALSE;
 +    if (!lstat(plist, &st)) return S_ISREG(st.st_mode) && !access(plist, R_OK);
 +    if ((size_t)snprintf(temp, sizeof(temp), "%s/Info.plist.XXXXXX", contents) >= sizeof(temp)) return FALSE;
 +    if (!(data = create_loader_plist(exe_name))) return FALSE;
-
--    if (!linkpath)
--        return NULL;
++
 +    if ((fd = mkstemp(temp)) != -1)
 +    {
 +        if ((file = fdopen(fd, "wb")))
@@ -163,34 +243,32 @@
 +    }
 +    CFRelease(data);
 +    return ret;
-+}
-+
+ }
+
 +static BOOL link_loader(const char *wineloader_path, const char *linkpath)
 +{
-+    struct stat st;
-
--    if (strlcat(linkpath, exe_name, MAX_PATH) >= MAX_PATH)
--        goto fail;
++    struct stat loader, alias;
++
 +    /* Try a hard link before a symlink to avoid the Dock's alias arrow. */
-+    if (!stat(linkpath, &st)) return S_ISREG(st.st_mode) && !access(linkpath, X_OK);
 +    if (!link(wineloader_path, linkpath) || !symlink(wineloader_path, linkpath)) return TRUE;
-+    /* Another launch may have created the link since stat(). */
-+    return !stat(linkpath, &st) && S_ISREG(st.st_mode) && !access(linkpath, X_OK);
++    /* Reuse an existing link only if it still points to this loader. */
++    if (!stat(wineloader_path, &loader) && !stat(linkpath, &alias) &&
++        loader.st_dev == alias.st_dev && loader.st_ino == alias.st_ino && !access(linkpath, X_OK))
++        return TRUE;
++    return !lstat(linkpath, &alias) && S_ISLNK(alias.st_mode) &&
++           ensure_loader_symlink(wineloader_path, linkpath);
 +}
 
--    /* If the link already exists, use it (if it's in this dir, it points to the right place). */
--    if (!stat(linkpath, &st))
--        return linkpath;
+-static char *create_preloader_link(const char *wineloader_path, const char *exe_name)
 +static BOOL create_bundle_link(const char *wineloader_path, const char *tempdir, const char *exe_name,
 +                               char *linkpath, size_t size)
-+{
+ {
+-    struct stat st;
+-    char *linkpath = create_tempdir(wineloader_path);
 +    char bundle[PATH_MAX], contents[PATH_MAX], macos[PATH_MAX], ntdll[PATH_MAX];
 
--    /* Try a hard link first, to avoid the little "alias" arrow that the Dock puts on the icon.
--     * But if that fails, fall back to a symlink.
--     */
--    if (!link(wineloader_path, linkpath) || !symlink(wineloader_path, linkpath))
--        return linkpath;
+-    if (!linkpath)
+-        return NULL;
 +    if ((size_t)snprintf(bundle, sizeof(bundle), "%s/%s.app", tempdir, exe_name) >= sizeof(bundle) ||
 +        (size_t)snprintf(contents, sizeof(contents), "%s/Contents", bundle) >= sizeof(contents) ||
 +        (size_t)snprintf(macos, sizeof(macos), "%s/MacOS", contents) >= sizeof(macos) ||
@@ -199,75 +277,189 @@
 +        return FALSE;
 +
 +    /* The loader resolves ntdll.so beside the executable when it is hard-linked. */
-+    if ((size_t)snprintf(ntdll, sizeof(ntdll), "%s/ntdll.so", macos) >= sizeof(ntdll)) return FALSE;
-+    symlink("../../../ntdll.so", ntdll);
-+    if (access(ntdll, R_OK) || !write_loader_plist(contents, exe_name)) return FALSE;
++    if ((size_t)snprintf(ntdll, sizeof(ntdll), "%s/ntdll.so", macos) >= sizeof(ntdll) ||
++        !ensure_loader_symlink("../../../ntdll.so", ntdll) || !write_loader_plist(contents, exe_name))
++        return FALSE;
+
+-    if (strlcat(linkpath, exe_name, MAX_PATH) >= MAX_PATH)
+-        goto fail;
++    return link_loader(wineloader_path, linkpath);
++}
+
+-    /* If the link already exists, use it (if it's in this dir, it points to the right place). */
+-    if (!stat(linkpath, &st))
+-        return linkpath;
+-
+-    /* Try a hard link first, to avoid the little "alias" arrow that the Dock puts on the icon.
+-     * But if that fails, fall back to a symlink.
+-     */
+-    if (!link(wineloader_path, linkpath) || !symlink(wineloader_path, linkpath))
+-        return linkpath;
++struct wine_loader_target
++{
++    const char *loader;
++    char *preloader;
++    char *bundle;
++    char *flat;
++};
 
 -fail:
 -    free(linkpath);
 -    return NULL;
-+    return link_loader(wineloader_path, linkpath);
++struct wine_loader_exec
++{
++    char **argv;
++    char **envp;
++    char *alternate;
++    char *app_env;
++    char reserve_env[64];
++    char socket_env[64];
++    posix_spawnattr_t attr;
++    struct wine_loader_target targets[2];
++};
++
++static void prepare_loader_target(struct wine_loader_target *target, const char *loader, const char *exe_name)
++{
++    char tempdir[PATH_MAX], linkpath[PATH_MAX];
++    const char *path = loader;
++
++    target->loader = loader;
++#ifdef HAVE_WINE_PRELOADER
++    if (asprintf(&target->preloader, "%s-preloader", loader) != -1) path = target->preloader;
++    else target->preloader = NULL;
++#endif
++    if (!exe_name || !strcasecmp(exe_name, "ntdll.so") ||
++        !create_tempdir(path, tempdir, sizeof(tempdir))) return;
++    if (create_bundle_link(path, tempdir, exe_name, linkpath, sizeof(linkpath)))
++        target->bundle = strdup(linkpath);
++    if ((size_t)snprintf(linkpath, sizeof(linkpath), "%s/%s", tempdir, exe_name) < sizeof(linkpath) &&
++        link_loader(path, linkpath))
++        target->flat = strdup(linkpath);
++}
++
++static void prepare_loader_targets(struct wine_loader_exec *exec, const char *exe_name, WORD machine,
++                                   const char *arch, BOOL try_alternate)
++{
++#ifdef HAVE_WINE_PRELOADER
++    if (!posix_spawnattr_init(&exec->attr) &&
++        posix_spawnattr_setflags(&exec->attr, POSIX_SPAWN_SETEXEC | _POSIX_SPAWN_DISABLE_ASLR))
++        posix_spawnattr_destroy(&exec->attr);
++#endif
++
++    if (try_alternate && (exec->alternate = get_alternate_wineloader_for_arch(machine, arch)))
++        prepare_loader_target(&exec->targets[0], exec->alternate, exe_name);
++    prepare_loader_target(&exec->targets[1], wineloader, exe_name);
  }
 
 -static void replace_wineloader_path_with_link(char **wineloader_path, const char *image_path)
-+static void exec_loader_path(char **argv, char *path, BOOL preloader)
++static void free_loader_targets(struct wine_loader_exec *exec)
  {
 -    char *app_name = extract_exe_name(image_path);
 -    if (app_name)
-+    char *original = argv[0];
-+
-+    argv[0] = path;
-+    if (preloader)
++#ifdef HAVE_WINE_PRELOADER
++    if (exec->attr) posix_spawnattr_destroy(&exec->attr);
++#endif
++    for (unsigned int i = 0; i < ARRAY_SIZE(exec->targets); i++)
      {
 -        char *preloader_path = create_preloader_link(*wineloader_path, app_name);
 -        if (preloader_path)
-+        posix_spawnattr_t attr;
++        free(exec->targets[i].preloader);
++        free(exec->targets[i].bundle);
++        free(exec->targets[i].flat);
++    }
++    free(exec->alternate);
++    free(exec->app_env);
++}
 +
-+        if (!posix_spawnattr_init(&attr))
++/* All strings and spawn attributes are ready before fork. */
++static void exec_loader_path(const struct wine_loader_exec *exec, char *path, BOOL preloader)
++{
++    char **argv = exec->argv + !preloader;
++
++    argv[0] = path;
++#ifdef HAVE_WINE_PRELOADER
++    if (preloader && exec->attr) posix_spawn(NULL, path, NULL, &exec->attr, argv, exec->envp);
++#endif
++    execve(path, argv, exec->envp);
++}
++
++static void exec_loader_targets(const struct wine_loader_exec *exec, BOOL try_original)
++{
++    for (unsigned int i = 0; i < ARRAY_SIZE(exec->targets); i++)
++    {
++        const struct wine_loader_target *target = &exec->targets[i];
++        BOOL preloader = !!target->preloader;
++
++        if (!target->loader) continue;
++        exec->argv[1] = (char *)target->loader;
++        if (target->bundle) exec_loader_path(exec, target->bundle, preloader);
++        if (target->flat) exec_loader_path(exec, target->flat, preloader);
++        if (try_original)
          {
 -            free(*wineloader_path);
 -            *wineloader_path = preloader_path;
-+            if (!posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETEXEC | _POSIX_SPAWN_DISABLE_ASLR))
-+                posix_spawn(NULL, path, NULL, &attr, argv, *_NSGetEnviron());
-+            posix_spawnattr_destroy(&attr);
++            if (preloader) exec_loader_path(exec, target->preloader, TRUE);
++            exec_loader_path(exec, (char *)target->loader, FALSE);
          }
-+    }
-+    execv(path, argv);
-+    argv[0] = original;
-+}
-+
-+static void exec_loader_links(char **argv, const char *image_path, BOOL preloader)
-+{
-+    char tempdir[PATH_MAX], linkpath[PATH_MAX];
-+    char *exe_name = extract_exe_name(image_path);
-
+-
 -        /* Pass the app name to the preloader through an env var. */
 -        setenv("WINEPRELOADERAPPNAME", app_name, 1);
 -        free(app_name);
-+    if (!exe_name) return;
-+    if (create_tempdir(argv[0], tempdir, sizeof(tempdir)))
-+    {
-+        setenv("WINEPRELOADERAPPNAME", exe_name, 1);
-+        if (create_bundle_link(argv[0], tempdir, exe_name, linkpath, sizeof(linkpath)))
-+            exec_loader_path(argv, linkpath, preloader);
-+
-+        /* Keep CrossOver's WINEDLLPATH requirement for the flat non-preloader link. */
-+        if ((preloader || getenv("WINEDLLPATH")) &&
-+            (size_t)snprintf(linkpath, sizeof(linkpath), "%s/%s", tempdir, exe_name) < sizeof(linkpath) &&
-+            link_loader(argv[0], linkpath))
-+            exec_loader_path(argv, linkpath, preloader);
      }
-+    free(exe_name);
  }
- #endif
+-#endif
 
-@@ -656,33 +757,17 @@
- #ifdef HAVE_WINE_PRELOADER
-     asprintf( &argv[0], "%s-preloader", argv[1] );
- #ifdef __APPLE__
--    {
++/* Apply one Unix environment override to a private pointer array. A promoted
++ * PE variable with an empty value removes the inherited variable. */
++static char **override_loader_env(char **envp, char **end, char *entry, BOOL remove_empty)
++{
++    char *equals = strchr(entry, '=');
++    size_t len;
++
++    if (!equals) return end;
++    len = equals - entry + 1;
++    for (char **p = envp; p < end;)
++    {
++        if (!strncmp(*p, entry, len)) *p = *--end;
++        else p++;
++    }
++    if (!remove_empty || equals[1]) *end++ = entry;
++    return end;
++}
+
+-static void preloader_exec( char **argv, const char *image_path )
++struct wine_loader_exec *prepare_wineloader(char **argv, int socketfd, const struct pe_image_info *pe_info,
++                                           const char *image_path, char *winedebug, char *promotions,
++                                           size_t promotions_size)
+ {
+-#ifdef HAVE_WINE_PRELOADER
+-    asprintf( &argv[0], "%s-preloader", argv[1] );
+-#ifdef __APPLE__
++    static char noexec[] = "WINELOADERNOEXEC=1";
++    struct wine_loader_exec *exec;
++    WORD machine = pe_info->machine;
++    ULONGLONG res_start = pe_info->base, res_end = res_start + pe_info->map_size;
++    const char *arch = NULL;
++    char **env = environ, **end, *exe_name;
++    size_t count = 0, extra = 6;  /* WINEDEBUG, loader variables and NULL. */
++
++    if (!(exec = calloc(1, sizeof(*exec)))) return NULL;
++    exec->argv = argv;
++    while (env[count]) count++;
++    for (size_t i = 0; i < promotions_size; i += strlen(promotions + i) + 1) extra++;
++    if (!(exec->envp = malloc((count + extra) * sizeof(*end))))
+     {
 -        posix_spawnattr_t attr;
--
++        free(exec);
++        return NULL;
++    }
++
++    memcpy(exec->envp, env, count * sizeof(*end));
++    end = exec->envp + count;
++    if (winedebug) end = override_loader_env(exec->envp, end, winedebug, FALSE);
++    for (size_t i = 0; i < promotions_size; i += strlen(promotions + i) + 1)
++        end = override_loader_env(exec->envp, end, promotions + i, TRUE);
+
 -        /* CW HACK 22144: Create and exec a more descriptively-named link to the preloader,
 -         * which will show up as the icon name in the Dock. */
 -        replace_wineloader_path_with_link( &(argv[0]), image_path );
@@ -276,17 +468,57 @@
 -        posix_spawnattr_setflags( &attr, POSIX_SPAWN_SETEXEC | _POSIX_SPAWN_DISABLE_ASLR );
 -        posix_spawn( NULL, argv[0], NULL, &attr, argv, *_NSGetEnviron() );
 -        posix_spawnattr_destroy( &attr );
--    }
++    if (pe_info->wine_fakedll) res_start = res_end = 0;
++    if (pe_info->image_flags & IMAGE_FLAGS_ComPlusNativeReady) machine = native_machine;
++    snprintf(exec->socket_env, sizeof(exec->socket_env), "WINESERVERSOCKET=%u", socketfd);
++    snprintf(exec->reserve_env, sizeof(exec->reserve_env), "WINEPRELOADRESERVE=%x%08x-%x%08x",
++             (UINT)(res_start >> 32), (UINT)res_start, (UINT)(res_end >> 32), (UINT)res_end);
++    end = override_loader_env(exec->envp, end, exec->reserve_env, FALSE);
++    end = override_loader_env(exec->envp, end, exec->socket_env, FALSE);
++    end = override_loader_env(exec->envp, end, noexec, FALSE);
++
++    exe_name = extract_exe_name(image_path);
++    if (exe_name && asprintf(&exec->app_env, "WINEPRELOADERAPPNAME=%s", exe_name) != -1)
++        end = override_loader_env(exec->envp, end, exec->app_env, FALSE);
++    else exec->app_env = NULL;
++    *end = NULL;
++
++    for (char **p = exec->envp; p < end; p++)
++    {
++        if (strncmp(*p, "WINEARCH=", 9)) continue;
++        arch = *p + 9;
++        break;
+     }
 -#endif
-+    exec_loader_links(argv, image_path, TRUE);
-+    exec_loader_path(argv, argv[0], TRUE);
-+#else
++    prepare_loader_targets(exec, exe_name, machine, arch, TRUE);
++    free(exe_name);
++    return exec;
++}
++
++void exec_wineloader(const struct wine_loader_exec *exec)
++{
++    signal(SIGPIPE, SIG_DFL);
++    exec_loader_targets(exec, TRUE);
++}
++
++void free_wineloader(struct wine_loader_exec *exec)
++{
++    free_loader_targets(exec);
++    free(exec->envp);
++    free(exec);
++}
++
++#else  /* __APPLE__ */
++
++static void preloader_exec( char **argv )
++{
++#ifdef HAVE_WINE_PRELOADER
++    asprintf( &argv[0], "%s-preloader", argv[1] );
      execv( argv[0], argv );
-+#endif
      free( argv[0] );
  #endif
-
- #if defined(__APPLE__) && !defined(HAVE_WINE_PRELOADER)
+-
+-#if defined(__APPLE__) && !defined(HAVE_WINE_PRELOADER)
 -    /* CW HACK 22144: Create and exec a more descriptively-named link to the loader,
 -     * which will show up as the icon name in the Dock.
 -     * When the preloader is not being used, WINEDLLPATH needs to be set correctly for
@@ -294,12 +526,293 @@
 -     */
 -    if (getenv("WINEDLLPATH"))
 -        replace_wineloader_path_with_link( &(argv[1]), image_path );
-+    exec_loader_links(argv + 1, image_path, FALSE);
- #endif
+-#endif
 -
      execv( argv[1], argv + 1 );
  }
 
+ /* exec the appropriate wine loader for the specified machine */
+-static NTSTATUS loader_exec( char **argv, WORD machine, const char *image_path )
++static NTSTATUS loader_exec( char **argv, WORD machine )
+ {
+     static char noexec[] = "WINELOADERNOEXEC=1";
+
+     putenv( noexec );
+
+-    if (((argv[1] = get_alternate_wineloader( machine )))) preloader_exec( argv, image_path );
++    if (((argv[1] = get_alternate_wineloader( machine )))) preloader_exec( argv );
+
+     argv[1] = strdup( wineloader );
+-    preloader_exec( argv, image_path );
++    preloader_exec( argv );
+     return STATUS_INVALID_IMAGE_FORMAT;
+ }
+
+@@ -706,7 +949,7 @@
+  *
+  * argv[0] and argv[1] must be reserved for the preloader and loader respectively.
+  */
+-NTSTATUS exec_wineloader( char **argv, int socketfd, const struct pe_image_info *pe_info, const char *image_path )
++NTSTATUS exec_wineloader( char **argv, int socketfd, const struct pe_image_info *pe_info )
+ {
+     WORD machine = pe_info->machine;
+     ULONGLONG res_start = pe_info->base;
+@@ -725,8 +968,9 @@
+     putenv( preloader_reserve );
+     putenv( socket_env );
+
+-    return loader_exec( argv, machine, image_path );
++    return loader_exec( argv, machine );
+ }
++#endif  /* __APPLE__ */
+
+
+ /***********************************************************************
+@@ -2525,26 +2769,61 @@
+     WORD machine = current_machine;
+     char **new_argv;
+
+-    /* have to exec if we have a preloader, or an argument, or if we are the initial wrapper */
+-    if (!pre_exec() && !extra_arg && dlsym( RTLD_DEFAULT, "wine_main_preload_info" )) return;
++    /* Have to exec if we have a preloader, an argument, or the initial wrapper. */
++    BOOL needs_exec = pre_exec() || extra_arg || !dlsym( RTLD_DEFAULT, "wine_main_preload_info" );
++#ifdef __APPLE__
++    struct wine_loader_exec exec = {0};
++    char *exe_name;
++#else
++    if (!needs_exec) return;
++#endif
+
+     if (extra_arg)
+     {
+-        new_argv = malloc( (argc + 3) * sizeof(*argv) );
++        if (!(new_argv = malloc( (argc + 3) * sizeof(*argv) ))) goto failed;
+         memcpy( new_argv + 3, argv + 1, argc * sizeof(*argv) );
+         new_argv[2] = extra_arg;
+     }
+     else
+     {
+-        new_argv = malloc( (argc + 2) * sizeof(*argv) );
++        if (!(new_argv = malloc( (argc + 2) * sizeof(*argv) ))) goto failed;
+         memcpy( new_argv + 2, argv + 1, argc * sizeof(*argv) );
+     }
+
+     /* default to 32-bit loader to support 32-bit prefixes */
+     if (machine == IMAGE_FILE_MACHINE_AMD64) machine = IMAGE_FILE_MACHINE_I386;
+
+-    loader_exec( new_argv, machine, argv[0] );
+-    fatal_error( "could not exec the wine loader\n" );
++#ifdef __APPLE__
++    exe_name = extract_exe_name(new_argv[2]);
++    if (extra_arg && exe_name)
++    {
++        char *with_extension;
++        if (asprintf(&with_extension, "%s.exe", exe_name) != -1)
++        {
++            free(exe_name);
++            exe_name = with_extension;
++        }
++    }
++    if (!setenv("WINELOADERNOEXEC", "1", 1))
++    {
++        if (exe_name) setenv("WINEPRELOADERAPPNAME", exe_name, 1);
++        exec.argv = new_argv;
++        exec.envp = environ;
++
++        /* A loader that is already usable still tries the PE's bundle. If its
++         * aliases fail, continue in the original image without re-execing it. */
++        prepare_loader_targets(&exec, exe_name, machine, getenv("WINEARCH"), needs_exec);
++        exec_loader_targets(&exec, needs_exec);
++        free_loader_targets(&exec);
++        unsetenv("WINELOADERNOEXEC");
++    }
++    free(exe_name);
++#else
++    loader_exec( new_argv, machine );
++#endif
++    free(new_argv);
++failed:
++    if (needs_exec) fatal_error( "could not exec the wine loader\n" );
+ }
+
+ /***********************************************************************
+--- a/dlls/ntdll/unix/process.c
++++ b/dlls/ntdll/unix/process.c
+@@ -309,7 +309,7 @@
+     BOOL ret = FALSE;
+     const char *unixdir = NULL;  /* FIXME */
+     const char *socket_path;
+-    char **argv;
++    char **argv = NULL;
+     int sock = -1;
+     struct sockaddr_un sa;
+     ssize_t rc;
+@@ -339,7 +339,7 @@
+
+     TRACE("socket path %s\n", debugstr_a(socket_path));
+
+-    argv = build_argv( &params->CommandLine, 1 );
++    if (!(argv = build_argv( &params->CommandLine, 1 ))) goto failed;
+     if (argv[1])
+     {
+         const char *exename, *p;
+@@ -513,6 +513,7 @@
+     ret = (response == RESPONSE_SUCCESS);
+
+ failed:
++    free(argv);
+     if (sock != -1) close(sock);
+     if (nullfd != -1) close(nullfd);
+     return ret;
+@@ -520,15 +521,20 @@
+
+ static char **build_argv( const UNICODE_STRING *cmdline, int reserved )
+ {
+-    char **argv, *arg, *src, *dst;
++    char **argv, *arg, *src, *dst, *cmdline_a;
+     int argc, in_quotes = 0, bcount = 0, len = cmdline->Length / sizeof(WCHAR);
+
+-    if (!(src = malloc( len * 3 + 1 ))) return NULL;
++    if (!(cmdline_a = malloc( len * 3 + 1 ))) return NULL;
++    src = cmdline_a;
+     len = ntdll_wcstoumbs( cmdline->Buffer, len, src, len * 3, FALSE );
+     src[len++] = 0;
+
+     argc = reserved + 2 + len / 2;
+-    argv = malloc( argc * sizeof(*argv) + len );
++    if (!(argv = malloc( argc * sizeof(*argv) + len )))
++    {
++        free( cmdline_a );
++        return NULL;
++    }
+     arg = dst = (char *)(argv + argc);
+     argc = reserved;
+     while (*src)
+@@ -581,6 +587,7 @@
+     *dst = 0;
+     argv[argc++] = arg;
+     argv[argc] = NULL;
++    free( cmdline_a );
+     return argv;
+ }
+
+@@ -846,9 +853,13 @@
+     NTSTATUS status = STATUS_SUCCESS;
+     int stdin_fd = -1, stdout_fd = -1;
+     pid_t pid;
+-    char **argv;
+-    char *image_path_name_a;
++    char **argv = NULL;
++#ifdef __APPLE__
++    struct wine_loader_exec *loader = NULL;
++    char *image_path_name_a, *promotions = NULL;
++    uint64_t promotions_size = 0;
+     int image_path_name_len;
++#endif
+
+     if (wine_server_handle_to_fd( params->hStdInput, FILE_READ_DATA, &stdin_fd, NULL ) &&
+         isatty(0) && is_unix_console_handle( params->hStdInput ))
+@@ -863,6 +874,24 @@
+                           winedebug, pe_info))
+         goto done;
+
++    status = STATUS_NO_MEMORY;
++    if (!(argv = build_argv( &params->CommandLine, 2 ))) goto done;
++#ifdef __APPLE__
++    /* Use the actual PE image name even when the command line uses an alias. */
++    image_path_name_len = params->ImagePathName.Length / sizeof(WCHAR);
++    if ((image_path_name_a = malloc( image_path_name_len * 3 + 1 )))
++    {
++        image_path_name_len = ntdll_wcstoumbs( params->ImagePathName.Buffer, image_path_name_len,
++                                             image_path_name_a, image_path_name_len * 3, FALSE );
++        image_path_name_a[image_path_name_len] = 0;
++    }
++    get_pe_env_var_promotions( params->Environment, &promotions, &promotions_size );
++    loader = prepare_wineloader( argv, socketfd, pe_info, image_path_name_a ? image_path_name_a : argv[2],
++                                 winedebug, promotions, promotions_size );
++    free( image_path_name_a );
++    if (!loader) goto done;
++#endif
++
+     if (!(pid = fork()))  /* child */
+     {
+         if (!(pid = fork()))  /* grandchild */
+@@ -880,24 +909,16 @@
+             if (stdin_fd != -1 && stdin_fd != 0) close( stdin_fd );
+             if (stdout_fd != -1 && stdout_fd != 1) close( stdout_fd );
+
+-            if (winedebug) putenv( winedebug );
+             if (unixdir != -1)
+             {
+                 fchdir( unixdir );
+                 close( unixdir );
+             }
+-            argv = build_argv( &params->CommandLine, 2 );
+-
+-            /* CW HACK 22144: Pass the real image name to the loader. */
+-            image_path_name_len = params->ImagePathName.Length / sizeof(WCHAR);
+-            if ((image_path_name_a = malloc( image_path_name_len * 3 + 1 )))
+-            {
+-                image_path_name_len = ntdll_wcstoumbs( params->ImagePathName.Buffer, image_path_name_len, image_path_name_a, image_path_name_len * 3, FALSE );
+-                image_path_name_a[image_path_name_len++] = 0;
+-            }
+-            else
+-                image_path_name_a = argv[2];
+
++#ifdef __APPLE__
++            exec_wineloader( loader );
++#else
++            if (winedebug) putenv( winedebug );
+             /* CW Hack 24717: Promote specially prefixed PE variables into the Unix environment. */
+             {
+                 static const WCHAR cx_unixW[] = {'_','_','C','X','_','U','N','I','X','_',0};
+@@ -933,7 +954,8 @@
+                 }
+             }
+
+-            exec_wineloader( argv, socketfd, pe_info, image_path_name_a );
++            exec_wineloader( argv, socketfd, pe_info );
++#endif
+             _exit(1);
+         }
+
+@@ -947,10 +969,15 @@
+         do {
+             wret = waitpid(pid, NULL, 0);
+         } while (wret < 0 && errno == EINTR);
++        status = STATUS_SUCCESS;
+     }
+-    else status = STATUS_NO_MEMORY;
+
+ done: /* CrossOver Hack 10523 */
++#ifdef __APPLE__
++    if (loader) free_wineloader( loader );
++    free( promotions );
++#endif
++    free( argv );
+     if (stdin_fd != -1 && stdin_fd != 0) close( stdin_fd );
+     if (stdout_fd != -1 && stdout_fd != 1) close( stdout_fd );
+     return status;
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -214,7 +214,16 @@
+                                   const RTL_USER_PROCESS_PARAMETERS *params,
+                                   const struct pe_image_info *pe_info, DWORD *info_size );
+ extern char *get_alternate_wineloader( WORD machine );
+-extern NTSTATUS exec_wineloader( char **argv, int socketfd, const struct pe_image_info *pe_info, const char *image_path );
++#ifdef __APPLE__
++struct wine_loader_exec;
++extern struct wine_loader_exec *prepare_wineloader( char **argv, int socketfd,
++                                                    const struct pe_image_info *pe_info, const char *image_path,
++                                                    char *winedebug, char *promotions, size_t promotions_size );
++extern void exec_wineloader( const struct wine_loader_exec *exec );
++extern void free_wineloader( struct wine_loader_exec *exec );
++#else
++extern NTSTATUS exec_wineloader( char **argv, int socketfd, const struct pe_image_info *pe_info );
++#endif
+ extern NTSTATUS load_builtin( const struct pe_image_info *image_info, UNICODE_STRING *nt_name,
+                               ANSI_STRING *exp_name, USHORT machine, SECTION_IMAGE_INFORMATION *info,
+                               void **module, SIZE_T *size, ULONG_PTR limit_low, ULONG_PTR limit_high, off_t offset );
 --- a/loader/main.c
 +++ b/loader/main.c
 @@ -160,6 +160,9 @@
