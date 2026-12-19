@@ -704,6 +704,14 @@ check_package() {
         head -n 80 "$logs/wineboot-trace.out"
         printf '...\n'
         tail -n 120 "$logs/wineboot-trace.out"
+        if [[ ${WINE_SMOKE_NONFATAL:-} == 1 ]]; then
+            # Hosted Intel runners hang in explorer.exe during prefix bootstrap even with
+            # the null driver. Ship the build marked unverified so a real Mac can test it.
+            printf 'wineboot --init failed with status %s: UNVERIFIED (not a pass)\n' "$status" > "$work/smoke-status"
+            [[ -z ${GITHUB_ACTIONS:-} ]] ||
+                printf '::warning::wineboot smoke test failed with status %s; the runtime is UNVERIFIED\n' "$status"
+            return 0
+        fi
         die "wineboot --init failed with status $status"
     fi
     [[ -s $smoke_prefix/system.reg ]] || die "wineboot --init did not create a prefix"
@@ -713,7 +721,7 @@ check_package() {
                 die "wineboot --init left system32/$dll missing or empty"
         done
     fi
-    printf 'wineboot --init created a prefix\n'
+    printf 'wineboot --init created a prefix\n' | tee "$work/smoke-status"
 }
 check_arm64_loader_layout() {
     # arm64 macOS kills executables with a __PAGEZERO under 4 GiB or 4 KiB-aligned segments.
@@ -776,6 +784,11 @@ mkdir "$prefix/LICENSES"
 verify "$repo_dir/LICENSE" 20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95 ||
     die "missing or changed packager LGPL text"
 cp "$repo_dir/LICENSE" "$prefix/LICENSES/Packager-LGPL-2.1.txt"
+
+{
+    printf 'Wine prefix smoke test (wineboot --init on the build runner): '
+    cat "$work/smoke-status" 2>/dev/null || printf 'not run\n'
+} > "$prefix/SMOKE-TEST.txt"
 
 cat > "$prefix/SOURCES.txt" <<INFO
 Corresponding source archive: $source_name
