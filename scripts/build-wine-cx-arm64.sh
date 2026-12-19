@@ -451,8 +451,13 @@ export CROSSCFLAGS="-O2"
 # A bare Clang driver lets configure select Wine's MSVC ABI targets. The
 # llvm-mingw GNU ARM64EC wrapper defines __GNUC__ and __x86_64__ together,
 # sending this Wine revision into the x86 inline asm paths in winnt.h.
+# x86_64 builds use the GNU (mingw) ABI wrappers instead: with MSVC ABI PE
+# modules, kernelbase.dll and dxgi.dll among others crash Steam's CEF
+# webhelper and keep Steam from logging in, while GNU ABI modules work.
+pe_mingw="$llvm_root/bin/clang"
+if [[ $target_arch == x86_64 ]]; then pe_mingw=llvm-mingw; fi
 config=(
-    --prefix="$prefix" --enable-archs="$pe_archs" --with-mingw="$llvm_root/bin/clang"
+    --prefix="$prefix" --enable-archs="$pe_archs" --with-mingw="$pe_mingw"
     --disable-tests --without-alsa --without-capi --without-dbus --without-oss
     --without-pulse --without-udev --without-v4l2 --without-x --without-wayland
 )
@@ -535,6 +540,7 @@ if [[ ! -f $obj/Makefile ]] || ! cmp -s "$temporary_file" "$obj/configuration"; 
         run_logged "$logs/configure.out" env CC="$cc" "$wine_src/configure" "${config[@]}"
     )
     mv -- "$temporary_file" "$obj/configuration"
+    grep -E '^(x86_64|i386|aarch64|arm64ec)_(CC|EXTRACFLAGS) =' "$obj/Makefile" || true
 else
     rm -- "$temporary_file"
     printf 'Using existing configuration: %s\n' "$obj/Makefile"
@@ -617,6 +623,7 @@ $(for i in "${!wine_patches[@]}"; do
     printf 'patch sha256 (%s): %s\n' "${wine_patches[i]}" "${wine_patch_shas[i]}"
 done)
 llvm-mingw: $llvm_version ($llvm_platform)
+PE compiler driver: $pe_mingw
 llvm-mingw sha256: $llvm_sha
 Unix architecture: $unix_arch
 PE architectures: $pe_archs$pe_arch_note
