@@ -642,8 +642,29 @@ bundle_macho() {
 }
 run_logged "$logs/bundle.out" bundle_macho
 
+run_smoke_wineboot() {
+    local smoke_prefix=$1 debug=$2 timeout=$3 status=0
+    rm -rf -- "$smoke_prefix" || return
+    if [[ $target_arch == x86_64 ]]; then
+        # Explorer starts during prefix bootstrap, so select the null driver
+        # before the first wineserver reads the prefix registry.
+        mkdir -p -- "$smoke_prefix" || return
+        cat > "$smoke_prefix/user.reg" <<'REG' || return
+WINE REGISTRY Version 2
+
+[Software\\Wine\\Drivers]
+"Graphics"="null"
+REG
+    fi
+    WINEPREFIX=$smoke_prefix WINEDEBUG=$debug WINEDLLOVERRIDES="mscoree=;mshtml=" \
+        perl -e 'alarm shift; exec @ARGV or die "exec: $!\n"' "$timeout" \
+        "$prefix/bin/wine" wineboot --init || status=$?
+    WINEPREFIX=$smoke_prefix "$prefix/bin/wineserver" -k 2>/dev/null || true
+    return "$status"
+}
+
 check_package() {
-    local element hw_rank vt_rank av_rank
+    local element hw_rank vt_rank av_rank dll
     unset GST_PLUGIN_PATH GST_PLUGIN_PATH_1_0 GST_PLUGIN_SYSTEM_PATH_1_0 GST_PLUGIN_SCANNER_1_0 GST_REGISTRY_1_0
     unset WINEDLLPATH WINELOADER WINESERVER WINEPREFIX
     export DYLD_FALLBACK_LIBRARY_PATH="$prefix/lib"
@@ -674,25 +695,24 @@ check_package() {
     fi
     # --version never runs the Unix loader, so start a real prefix.
     local smoke_prefix=$work/smoke-prefix status=0
-    rm -rf -- "$smoke_prefix"
-    WINEPREFIX=$smoke_prefix WINEDEBUG=-all WINEDLLOVERRIDES="mscoree=;mshtml=" \
-        perl -e 'alarm shift; exec @ARGV or die "exec: $!\n"' 900 \
-        "$prefix/bin/wine" wineboot --init || status=$?
-    WINEPREFIX=$smoke_prefix "$prefix/bin/wineserver" -k 2>/dev/null || true
+    run_smoke_wineboot "$smoke_prefix" -all 900 || status=$?
     if ((status != 0)); then
-        # Rerun with loader and module tracing so the failure is visible in CI.
-        rm -rf -- "$smoke_prefix"
-        WINEPREFIX=$smoke_prefix WINEDLLOVERRIDES="mscoree=;mshtml=" \
-            WINEDEBUG=err+all,warn+module,+loaddll,+process,+seh,+virtual \
-            perl -e 'alarm shift; exec @ARGV or die "exec: $!\n"' 300 \
-            "$prefix/bin/wine" wineboot --init >"$logs/wineboot-trace.out" 2>&1 || true
-        WINEPREFIX=$smoke_prefix "$prefix/bin/wineserver" -k 2>/dev/null || true
+        # Keep module and startup diagnostics without tracing every fault or syscall.
+        fresh_log "$logs/wineboot-trace.out"
+        run_smoke_wineboot "$smoke_prefix" err+all,+module,+loaddll,+wineboot,+explorer,+macdrv 300 \
+            >"$logs/wineboot-trace.out" 2>&1 || true
         head -n 80 "$logs/wineboot-trace.out"
         printf '...\n'
         tail -n 120 "$logs/wineboot-trace.out"
         die "wineboot --init failed with status $status"
     fi
-    [[ -f $smoke_prefix/system.reg ]] || die "wineboot --init did not create a prefix"
+    [[ -s $smoke_prefix/system.reg ]] || die "wineboot --init did not create a prefix"
+    if [[ $target_arch == x86_64 ]]; then
+        for dll in ntdll.dll kernel32.dll; do
+            [[ -s $smoke_prefix/drive_c/windows/system32/$dll ]] ||
+                die "wineboot --init left system32/$dll missing or empty"
+        done
+    fi
     printf 'wineboot --init created a prefix\n'
 }
 check_arm64_loader_layout() {
