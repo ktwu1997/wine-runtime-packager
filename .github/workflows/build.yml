@@ -8,6 +8,11 @@ on:
         type: choice
         default: both
         options: [both, arm64, x86_64]
+      pe_toolchain:
+        description: x86_64 PE compiler (gcc uses MacPorts mingw-w64)
+        type: choice
+        default: llvm-mingw
+        options: [llvm-mingw, gcc]
 
 permissions:
   contents: read
@@ -103,6 +108,24 @@ jobs:
             brew link --overwrite "${keg##*/}"
             brew postinstall "${keg##*/}"
           done
+      - name: Install MacPorts mingw-w64 GCC
+        if: inputs.pe_toolchain == 'gcc'
+        timeout-minutes: 60
+        shell: bash
+        env:
+          MACPORTS_PKG: MacPorts-2.12.7-15-Sequoia.pkg
+          MACPORTS_URL: https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-15-Sequoia.pkg
+          MACPORTS_SHA256: 87b2e87ed7adc4aca947b42eb7ff991614cc0edfccb486237f2bbc75f28aae63
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$MACPORTS_PKG" "$MACPORTS_URL"
+          echo "${MACPORTS_SHA256}  $RUNNER_TEMP/$MACPORTS_PKG" | shasum -a 256 -c -
+          sudo installer -pkg "$RUNNER_TEMP/$MACPORTS_PKG" -target /
+          sudo /opt/local/bin/port -N selfupdate
+          sudo /opt/local/bin/port -N install mingw-w64
+          /opt/local/bin/port installed mingw-w64 x86_64-w64-mingw32-gcc i686-w64-mingw32-gcc || true
+          # Only the GCC drivers are used; /opt/local stays off PATH so Homebrew
+          # libraries keep feeding the Unix side.
+          printf 'WINE_PE_GCC_BIN=/opt/local/bin\n' >> "$GITHUB_ENV"
       - name: Build and verify both packages
         timeout-minutes: 320
         shell: bash

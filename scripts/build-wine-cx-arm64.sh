@@ -454,12 +454,28 @@ export CROSSCFLAGS="-O2"
 # x86_64 builds use the GNU (mingw) ABI wrappers instead: with MSVC ABI PE
 # modules, kernelbase.dll and dxgi.dll among others crash Steam's CEF
 # webhelper and keep Steam from logging in, while GNU ABI modules work.
+# WINE_PE_GCC_BIN names a directory holding the mingw-w64 GCC drivers
+# (x86_64-w64-mingw32-gcc, i686-w64-mingw32-gcc); x86_64 builds then compile
+# PE modules with GCC, as the last runtime Steam logged in with did.
 pe_mingw="$llvm_root/bin/clang"
-if [[ $target_arch == x86_64 ]]; then pe_mingw=llvm-mingw; fi
+pe_cc=()
+if [[ $target_arch == x86_64 ]]; then
+    pe_mingw=llvm-mingw
+    if [[ -n ${WINE_PE_GCC_BIN:-} ]]; then
+        pe_mingw=gcc
+        for driver in x86_64-w64-mingw32-gcc i686-w64-mingw32-gcc; do
+            [[ -x $WINE_PE_GCC_BIN/$driver ]] || die "WINE_PE_GCC_BIN has no $driver"
+            "$WINE_PE_GCC_BIN/$driver" --version | sed -n 1p
+        done
+        pe_cc=(x86_64_CC="$WINE_PE_GCC_BIN/x86_64-w64-mingw32-gcc"
+            i386_CC="$WINE_PE_GCC_BIN/i686-w64-mingw32-gcc")
+    fi
+fi
 config=(
     --prefix="$prefix" --enable-archs="$pe_archs" --with-mingw="$pe_mingw"
     --disable-tests --without-alsa --without-capi --without-dbus --without-oss
     --without-pulse --without-udev --without-v4l2 --without-x --without-wayland
+    ${pe_cc[@]+"${pe_cc[@]}"}
 )
 if $pe_only; then
     config+=(--without-freetype --without-gstreamer --without-sdl --without-gnutls --without-vulkan)
@@ -623,7 +639,7 @@ $(for i in "${!wine_patches[@]}"; do
     printf 'patch sha256 (%s): %s\n' "${wine_patches[i]}" "${wine_patch_shas[i]}"
 done)
 llvm-mingw: $llvm_version ($llvm_platform)
-PE compiler driver: $pe_mingw
+PE compiler driver: $pe_mingw$(if [[ $pe_mingw == gcc ]]; then printf ' (%s)' "$("$WINE_PE_GCC_BIN/x86_64-w64-mingw32-gcc" --version | sed -n 1p)"; fi)
 llvm-mingw sha256: $llvm_sha
 Unix architecture: $unix_arch
 PE architectures: $pe_archs$pe_arch_note
