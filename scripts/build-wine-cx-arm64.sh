@@ -467,6 +467,17 @@ if [[ $target_arch == x86_64 ]]; then
             [[ -x $WINE_PE_GCC_BIN/$driver ]] || die "WINE_PE_GCC_BIN has no $driver"
             "$WINE_PE_GCC_BIN/$driver" --version | sed -n 1p
         done
+        # winebuild runs <triple>-as, -ld and friends from PATH. Put the GCC
+        # binutils ahead of the llvm-mingw wrappers, which stay for llvm-readobj.
+        gcc_tools=$work/mingw-gcc-bin
+        rm -rf "$gcc_tools"
+        mkdir -p "$gcc_tools"
+        for tool in "$WINE_PE_GCC_BIN"/x86_64-w64-mingw32-* "$WINE_PE_GCC_BIN"/i686-w64-mingw32-*; do
+            ln -s "$tool" "$gcc_tools/${tool##*/}"
+        done
+        [[ -x $gcc_tools/x86_64-w64-mingw32-as && -x $gcc_tools/i686-w64-mingw32-as ]] \
+            || die "WINE_PE_GCC_BIN has no mingw-w64 binutils"
+        export PATH="$gcc_tools:$PATH"
         pe_cc=(x86_64_CC="$WINE_PE_GCC_BIN/x86_64-w64-mingw32-gcc"
             i386_CC="$WINE_PE_GCC_BIN/i686-w64-mingw32-gcc")
     fi
