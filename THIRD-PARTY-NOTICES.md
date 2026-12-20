@@ -10,7 +10,7 @@ copyright and license notices are preserved in the corresponding source.
 
 - [CrossOver 26.3.0 source archive](https://media.codeweavers.com/pub/crossover/source/crossover-sources-26.3.0.tar.gz), SHA-256 `ac99c8ca4b3848f3e81784135f023df266b61c2345726ea55a50b3e030dd6872`.
 - Shared macOS host patch `packager/patches/wine/0002-arm64-macos-host.patch` in the corresponding source, SHA-256 `691fc7076b3ee2431a296990895883a9b2f41538e4301712add63ce933e9c9c9`. It enables arm64 host support and preserves Wine’s x86_64 loader layout.
-- Shared macOS Dock and Game Mode patch `packager/patches/wine/0003-macos-dock-and-game-mode.patch` in the corresponding source, SHA-256 `d8de338c560732f0e24aec77d97cf6d5b1e07fc4c8588f291f28abce5840488f`. It adds per-executable application bundles, selectable with `WINEMAC_LOADER_ALIAS=bundle|flat|none`, and an opt-in accessory activation policy.
+- Shared macOS Dock and Game Mode patch `packager/patches/wine/0003-macos-dock-and-game-mode.patch` in the corresponding source, SHA-256 `21f2c0a7134212efe09fb5c94d2a0accd5ee11743eb42592d3cd400ba8cc499e`. It adds per-executable application bundles, selectable with `WINEMAC_LOADER_ALIAS=bundle|flat|none`, and an opt-in accessory activation policy.
 
 ## Homebrew libraries and GStreamer
 

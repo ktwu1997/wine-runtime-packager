@@ -33,7 +33,7 @@
  /* CW HACK 22144 */
  #ifdef __APPLE__
  /* This is the same "exe path to display name" algorithm used in
-@@ -537,166 +542,409 @@
+@@ -537,166 +542,417 @@
   */
  static char *extract_exe_name(const char *exe_path)
  {
@@ -323,8 +323,9 @@
 + * alias named after the executable, and "none" from the loader itself. */
 +static void prepare_loader_target(struct wine_loader_target *target, const char *loader, const char *exe_name)
 +{
-+    char tempdir[PATH_MAX], linkpath[PATH_MAX];
++    char tempdir[PATH_MAX], linkpath[PATH_MAX], name[NAME_MAX + 1];
 +    const char *path = loader, *mode = getenv("WINEMAC_LOADER_ALIAS");
++    size_t i;
 +
 +    target->loader = loader;
 +#ifdef HAVE_WINE_PRELOADER
@@ -332,8 +333,15 @@
 +    else target->preloader = NULL;
 +#endif
 +    if (mode && !strcmp(mode, "none")) return;
-+    if (!exe_name || !strcasecmp(exe_name, "ntdll.so") ||
++    if (!exe_name || !strcasecmp(exe_name, "ntdll.so") || strlen(exe_name) >= sizeof(name) ||
 +        !create_tempdir(path, tempdir, sizeof(tempdir))) return;
++    /* Case-insensitive volumes reuse a bundle made for Steam.exe when steam.exe
++     * starts, and LaunchServices rejects the case mismatch with the bundle's
++     * CFBundleExecutable. One spelling per name keeps the bundle identity. */
++    for (i = 0; exe_name[i]; i++)
++        name[i] = (exe_name[i] >= 'A' && exe_name[i] <= 'Z') ? exe_name[i] - 'A' + 'a' : exe_name[i];
++    name[i] = 0;
++    exe_name = name;
 +    if (!(mode && !strcmp(mode, "flat")) &&
 +        create_bundle_link(path, tempdir, exe_name, linkpath, sizeof(linkpath)))
 +        target->bundle = strdup(linkpath);
@@ -553,7 +561,7 @@
      return STATUS_INVALID_IMAGE_FORMAT;
  }
 
-@@ -706,7 +954,7 @@
+@@ -706,7 +962,7 @@
   *
   * argv[0] and argv[1] must be reserved for the preloader and loader respectively.
   */
@@ -562,7 +570,7 @@
  {
      WORD machine = pe_info->machine;
      ULONGLONG res_start = pe_info->base;
-@@ -725,8 +973,9 @@
+@@ -725,8 +981,9 @@
      putenv( preloader_reserve );
      putenv( socket_env );
 
@@ -573,7 +581,7 @@
 
 
  /***********************************************************************
-@@ -2525,26 +2774,61 @@
+@@ -2525,26 +2782,61 @@
      WORD machine = current_machine;
      char **new_argv;
 

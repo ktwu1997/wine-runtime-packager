@@ -11,8 +11,8 @@ on:
       pe_toolchain:
         description: x86_64 PE compiler (gcc uses MacPorts mingw-w64)
         type: choice
-        default: llvm-mingw
-        options: [llvm-mingw, gcc]
+        default: gcc
+        options: [gcc, llvm-mingw]
 
 permissions:
   contents: read
