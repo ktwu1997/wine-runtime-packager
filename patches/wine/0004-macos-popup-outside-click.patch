@@ -1,0 +1,132 @@
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -111,6 +111,7 @@ - (void) setWineController:(WineApplicationController*)newController
+ @interface WineApplicationController ()
+ {
+     BOOL accessoryMenusInitialized;
++    id outsideMouseDownMonitor;
+ }
+
+ @property (readwrite, copy, nonatomic) NSEvent* lastFlagsChanged;
+@@ -1982,12 +1983,72 @@ - (void) didSendEvent:(NSEvent*)anEvent
+         }
+     }
+
++    static BOOL mouseDownInMenuBar(NSEvent* event)
++    {
++        CGEventRef cgEvent = [event CGEvent];
++        NSPoint point;
++
++        /* Without a screen location we cannot rule out a status-item click. */
++        if (!cgEvent) return YES;
++        point = NSPointFromCGPoint(CGEventGetUnflippedLocation(cgEvent));
++
++        for (NSScreen* screen in [NSScreen screens])
++        {
++            NSRect frame = [screen frame];
++
++            if (NSMouseInRect(point, frame, NO))
++            {
++                CGFloat menuBarHeight = [[NSStatusBar systemStatusBar] thickness];
++                CGFloat menuBarBottom = MIN(NSMaxY([screen visibleFrame]), NSMaxY(frame) - menuBarHeight);
++
++                /* Reserve the actual top inset and the strip an auto-hidden menu bar occupies. */
++                return point.y > menuBarBottom;
++            }
++        }
++
++        return NO;
++    }
++
++    - (void) handleOutsideMouseDown:(NSEvent*)event
++    {
++        BOOL checkedMenuBar = NO;
++
++        if ([NSApp isActive] || mouseCaptureWindow || self.clippingCursor || [self areDisplaysCaptured])
++            return;
++
++        for (WineWindow* window in [NSApp windows])
++        {
++            if (![window isKindOfClass:[WineWindow class]] ||
++                ![window isVisible] || [window isMiniaturized] || ![window isOnActiveSpace] ||
++                [window level] <= NSNormalWindowLevel || [window isFullscreen] ||
++                ([window styleMask] & NSWindowStyleMaskFullScreen))
++                continue;
++
++            if (!checkedMenuBar)
++            {
++                /* A status item in another process can toggle this popup on the same click. */
++                if (mouseDownInMenuBar(event)) return;
++                checkedMenuBar = YES;
++            }
++
++            /* The Win32 handler checks foreground ownership. Cocoa need not have a key window. */
++            [window postWindowLostFocus];
++        }
++    }
++
+     - (void) setupObservations
+     {
+         NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
+         NSNotificationCenter* wsnc = [[NSWorkspace sharedWorkspace] notificationCenter];
+         NSDistributedNotificationCenter* dnc = [NSDistributedNotificationCenter defaultCenter];
+
++        NSEventMask mouseDownMask = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown;
++
++        outsideMouseDownMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:mouseDownMask
++                                                                         handler:^(NSEvent* event){
++            [[WineApplicationController sharedController] handleOutsideMouseDown:event];
++        }];
++
+         [nc addObserverForName:NSWindowDidBecomeKeyNotification
+                         object:nil
+                          queue:nil
+@@ -2519,6 +2580,15 @@ - (void)applicationDidResignActive:(NSNotification *)notification
+         [self releaseMouseCapture];
+     }
+
++    - (void) applicationWillTerminate:(NSNotification*)notification
++    {
++        if (outsideMouseDownMonitor)
++        {
++            [NSEvent removeMonitor:outsideMouseDownMonitor];
++            outsideMouseDownMonitor = nil;
++        }
++    }
++
+     - (void) applicationDidUnhide:(NSNotification*)aNotification
+     {
+         [self adjustWindowLevels];
+--- a/dlls/winemac.drv/cocoa_window.h
++++ b/dlls/winemac.drv/cocoa_window.h
+@@ -105,6 +105,7 @@ - (void) updateFullscreen;
+
+     - (void) postKeyEvent:(NSEvent *)theEvent;
+     - (void) postBroughtForwardEvent;
++    - (void) postWindowLostFocus;
+
+     - (WineWindow*) ancestorWineWindow;
+
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -3139,7 +3139,7 @@ - (void)windowDidMove:(NSNotification *)notification
+         [self windowDidResize:notification];
+     }
+
+-    - (void)windowDidResignKey:(NSNotification *)notification
++    - (void) postWindowLostFocus
+     {
+         macdrv_event* event;
+
+@@ -3151,6 +3151,11 @@ - (void)windowDidResignKey:(NSNotification *)notification
+         macdrv_release_event(event);
+     }
+
++    - (void)windowDidResignKey:(NSNotification *)notification
++    {
++        [self postWindowLostFocus];
++    }
++
+     - (void)windowDidResize:(NSNotification *)notification skipSizeMove:(BOOL)skipSizeMove
+     {
+         NSRect frame = self.wine_fractionalFrame;
