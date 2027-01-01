@@ -5,11 +5,12 @@ cx_version=26.3.0
 cx_sha=ac99c8ca4b3848f3e81784135f023df266b61c2345726ea55a50b3e030dd6872
 cx_archive=crossover-sources-$cx_version.tar.gz
 cx_url=https://media.codeweavers.com/pub/crossover/source/$cx_archive
-wine_patches=(0002-arm64-macos-host.patch 0003-macos-dock-and-game-mode.patch 0004-macos-popup-outside-click.patch)
+wine_patches=(0002-arm64-macos-host.patch 0003-macos-dock-and-game-mode.patch 0004-macos-popup-outside-click.patch 0005-tray-foreground-grant.patch)
 wine_patch_shas=(
     691fc7076b3ee2431a296990895883a9b2f41538e4301712add63ce933e9c9c9
     21f2c0a7134212efe09fb5c94d2a0accd5ee11743eb42592d3cd400ba8cc499e
     d91c56d27a4ba32d3116d8dfc39c80c93d1587d4405036e521370c20850a7c24
+    0d80dad20681bb19c16e7e9eda091f76e9c680fe60a8cd592965b5887afb1496
 )
 # Release digests are published in the assets API. LLVM 23.1 includes ARM64EC and ARM64X.
 # https://github.com/mstorsjo/llvm-mingw/releases/tag/20260922

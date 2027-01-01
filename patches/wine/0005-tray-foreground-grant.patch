@@ -1,0 +1,276 @@
+diff --git a/dlls/winemac.drv/systray.c b/dlls/winemac.drv/systray.c
+index 0231e08..fd73048 100644
+--- a/dlls/winemac.drv/systray.c
++++ b/dlls/winemac.drv/systray.c
+@@ -35,6 +35,7 @@
+
+ #include "wine/list.h"
+ #include "wine/debug.h"
++#include "wine/server.h"
+
+ WINE_DEFAULT_DEBUG_CHANNEL(systray);
+
+@@ -331,8 +332,25 @@ void macdrv_status_item_mouse_button(const macdrv_event *event)
+
+             if (!event->status_item_mouse_button.down)
+                 msg += WM_LBUTTONUP - WM_LBUTTONDOWN;
+-            else if (event->status_item_mouse_button.count % 2 == 0)
+-                msg += WM_LBUTTONDBLCLK - WM_LBUTTONDOWN;
++            else
++            {
++                DWORD pid;
++
++                if ((msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN) && NtUserGetWindowThread(icon->owner, &pid))
++                {
++                    unsigned int status;
++
++                    SERVER_START_REQ(allow_set_foreground)
++                    {
++                        req->pid = ASFW_ANY;
++                        status = wine_server_call(req);
++                    }
++                    SERVER_END_REQ;
++                    TRACE("owner pid %#lx ASFW_ANY grant status %#x\n", pid, status);
++                }
++                if (event->status_item_mouse_button.count % 2 == 0)
++                    msg += WM_LBUTTONDBLCLK - WM_LBUTTONDOWN;
++            }
+
+             send_message(icon->owner, WM_MACDRV_ACTIVATE_ON_FOLLOWING_FOCUS, 0, 0);
+
+diff --git a/include/wine/server_protocol.h b/include/wine/server_protocol.h
+index 6168668..385bd73 100644
+--- a/include/wine/server_protocol.h
++++ b/include/wine/server_protocol.h
+@@ -4284,6 +4284,17 @@ struct set_key_state_reply
+ };
+
+
++struct allow_set_foreground_request
++{
++    struct request_header __header;
++    process_id_t   pid;
++};
++struct allow_set_foreground_reply
++{
++    struct reply_header __header;
++};
++
++
+ struct set_foreground_window_request
+ {
+     struct request_header __header;
+@@ -6355,6 +6366,7 @@ enum request
+     REQ_get_last_input_time,
+     REQ_get_key_state,
+     REQ_set_key_state,
++    REQ_allow_set_foreground,
+     REQ_set_foreground_window,
+     REQ_set_focus_window,
+     REQ_set_active_window,
+@@ -6668,6 +6680,7 @@ union generic_request
+     struct get_last_input_time_request get_last_input_time_request;
+     struct get_key_state_request get_key_state_request;
+     struct set_key_state_request set_key_state_request;
++    struct allow_set_foreground_request allow_set_foreground_request;
+     struct set_foreground_window_request set_foreground_window_request;
+     struct set_focus_window_request set_focus_window_request;
+     struct set_active_window_request set_active_window_request;
+@@ -6979,6 +6992,7 @@ union generic_reply
+     struct get_last_input_time_reply get_last_input_time_reply;
+     struct get_key_state_reply get_key_state_reply;
+     struct set_key_state_reply set_key_state_reply;
++    struct allow_set_foreground_reply allow_set_foreground_reply;
+     struct set_foreground_window_reply set_foreground_window_reply;
+     struct set_focus_window_reply set_focus_window_reply;
+     struct set_active_window_reply set_active_window_reply;
+@@ -7095,6 +7109,6 @@ union generic_reply
+     struct d3dkmt_mutex_release_reply d3dkmt_mutex_release_reply;
+ };
+
+-#define SERVER_PROTOCOL_VERSION 1809
++#define SERVER_PROTOCOL_VERSION 1810
+
+ #endif /* __WINE_WINE_SERVER_PROTOCOL_H */
+diff --git a/server/protocol.def b/server/protocol.def
+index a405cb9..00ecc6a 100644
+--- a/server/protocol.def
++++ b/server/protocol.def
+@@ -3116,6 +3116,11 @@ enum coords_relative
+     VARARG(keystate,bytes);       /* state array for all the keys */
+ @END
+
++/* Allow a process to set the foreground window */
++@REQ(allow_set_foreground)
++    process_id_t   pid;           /* process to allow, or ASFW_ANY for a native tray click */
++@END
++
+ /* Set the system foreground window */
+ @REQ(set_foreground_window)
+     user_handle_t  handle;        /* handle to the foreground window */
+diff --git a/server/queue.c b/server/queue.c
+index 3e8ab2e..5956b19 100644
+--- a/server/queue.c
++++ b/server/queue.c
+@@ -50,6 +50,8 @@
+ #define QS_HARDWARE     0x40000000
+ #define QS_INTERNAL     (QS_DRIVER | QS_HARDWARE)
+
++#define FOREGROUND_GRANT_DURATION (2 * TICKS_PER_SEC)
++
+ #define WM_NCMOUSEFIRST WM_NCMOUSEMOVE
+ #define WM_NCMOUSELAST  (WM_NCMOUSEFIRST+(WM_MOUSELAST-WM_MOUSEFIRST))
+
+@@ -3811,6 +3813,44 @@ DECL_HANDLER(set_key_state)
+ }
+
+
++/* grant foreground rights after a native tray click or from the foreground process */
++DECL_HANDLER(allow_set_foreground)
++{
++    struct desktop *desktop;
++    struct process *process;
++    struct thread *thread;
++    int foreground, desktop_owner;
++
++    if (!(desktop = get_thread_desktop( current, 0 ))) return;
++    desktop_owner = get_top_window_owner( desktop ) == current->process;
++
++    if (req->pid == ASFW_ANY)
++    {
++        /* Explorer owns the desktop window and receives native tray events. */
++        if (desktop_owner)
++            desktop->foreground_grant_until = monotonic_time + FOREGROUND_GRANT_DURATION;
++        else
++            set_error( STATUS_ACCESS_DENIED );
++    }
++    else
++    {
++        thread = get_foreground_thread( desktop, 0 );
++        foreground = thread && thread->process == current->process;
++        if (thread) release_object( thread );
++
++        if (!foreground && (!desktop_owner || desktop->foreground_grant_until <= monotonic_time))
++            set_error( STATUS_ACCESS_DENIED );
++        else if ((process = get_process_from_id( req->pid )))
++        {
++            process->set_foreground = 0;
++            if (!foreground) desktop->foreground_grant_until = 0;
++            release_object( process );
++        }
++    }
++    release_object( desktop );
++}
++
++
+ /* set the system foreground window */
+ DECL_HANDLER(set_foreground_window)
+ {
+@@ -3834,8 +3874,12 @@ DECL_HANDLER(set_foreground_window)
+         else if (!is_current_process_foreground( desktop ) && queue->input && desktop->foreground_input &&
+                  queue->input->user_time < desktop->foreground_input->user_time)
+         {
+-            set_error( STATUS_ACCESS_DENIED );
+-            goto done;
++            if (desktop->foreground_grant_until <= monotonic_time)
++            {
++                set_error( STATUS_ACCESS_DENIED );
++                goto done;
++            }
++            desktop->foreground_grant_until = 0;
+         }
+     }
+
+diff --git a/server/request_handlers.h b/server/request_handlers.h
+index 3a2bbb1..57028f2 100644
+--- a/server/request_handlers.h
++++ b/server/request_handlers.h
+@@ -199,6 +199,7 @@ DECL_HANDLER(get_thread_input);
+ DECL_HANDLER(get_last_input_time);
+ DECL_HANDLER(get_key_state);
+ DECL_HANDLER(set_key_state);
++DECL_HANDLER(allow_set_foreground);
+ DECL_HANDLER(set_foreground_window);
+ DECL_HANDLER(set_focus_window);
+ DECL_HANDLER(set_active_window);
+@@ -509,6 +510,7 @@ static const req_handler req_handlers[REQ_NB_REQUESTS] =
+     (req_handler)req_get_last_input_time,
+     (req_handler)req_get_key_state,
+     (req_handler)req_set_key_state,
++    (req_handler)req_allow_set_foreground,
+     (req_handler)req_set_foreground_window,
+     (req_handler)req_set_focus_window,
+     (req_handler)req_set_active_window,
+@@ -1748,6 +1750,8 @@ C_ASSERT( offsetof(struct get_key_state_reply, state) == 8 );
+ C_ASSERT( sizeof(struct get_key_state_reply) == 16 );
+ C_ASSERT( offsetof(struct set_key_state_request, async) == 12 );
+ C_ASSERT( sizeof(struct set_key_state_request) == 16 );
++C_ASSERT( offsetof(struct allow_set_foreground_request, pid) == 12 );
++C_ASSERT( sizeof(struct allow_set_foreground_request) == 16 );
+ C_ASSERT( offsetof(struct set_foreground_window_request, handle) == 12 );
+ C_ASSERT( offsetof(struct set_foreground_window_request, internal) == 16 );
+ C_ASSERT( sizeof(struct set_foreground_window_request) == 24 );
+diff --git a/server/request_trace.h b/server/request_trace.h
+index c635ebe..55330a5 100644
+--- a/server/request_trace.h
++++ b/server/request_trace.h
+@@ -2237,6 +2237,11 @@ static void dump_set_key_state_request( const struct set_key_state_request *req
+     dump_varargs_bytes( ", keystate=", cur_size );
+ }
+
++static void dump_allow_set_foreground_request( const struct allow_set_foreground_request *req )
++{
++    fprintf( stderr, " pid=%04x", req->pid );
++}
++
+ static void dump_set_foreground_window_request( const struct set_foreground_window_request *req )
+ {
+     fprintf( stderr, " handle=%08x", req->handle );
+@@ -3705,6 +3710,7 @@ static const dump_func req_dumpers[REQ_NB_REQUESTS] =
+     (dump_func)dump_get_last_input_time_request,
+     (dump_func)dump_get_key_state_request,
+     (dump_func)dump_set_key_state_request,
++    (dump_func)dump_allow_set_foreground_request,
+     (dump_func)dump_set_foreground_window_request,
+     (dump_func)dump_set_focus_window_request,
+     (dump_func)dump_set_active_window_request,
+@@ -4015,6 +4021,7 @@ static const dump_func reply_dumpers[REQ_NB_REQUESTS] =
+     (dump_func)dump_get_last_input_time_reply,
+     (dump_func)dump_get_key_state_reply,
+     NULL,
++    NULL,
+     (dump_func)dump_set_foreground_window_reply,
+     (dump_func)dump_set_focus_window_reply,
+     (dump_func)dump_set_active_window_reply,
+@@ -4325,6 +4332,7 @@ static const char * const req_names[REQ_NB_REQUESTS] =
+     "get_last_input_time",
+     "get_key_state",
+     "set_key_state",
++    "allow_set_foreground",
+     "set_foreground_window",
+     "set_focus_window",
+     "set_active_window",
+diff --git a/server/user.h b/server/user.h
+index 9f6c3dc..0fa4d48 100644
+--- a/server/user.h
++++ b/server/user.h
+@@ -79,6 +79,7 @@ struct desktop
+     struct list          pointers;         /* list of active pointers */
+     struct timeout_user *close_timeout;    /* timeout before closing the desktop */
+     struct thread_input *foreground_input; /* thread input of foreground thread */
++    timeout_t            foreground_grant_until; /* native tray grant deadline */
+     unsigned int         users;            /* processes and threads using this desktop */
+     unsigned char        keystate[256];    /* asynchronous key state */
+     unsigned char        alt_pressed;      /* last key press was Alt (used to determine msg on release) */
+diff --git a/server/winstation.c b/server/winstation.c
+index a36253e..c9432b9 100644
+--- a/server/winstation.c
++++ b/server/winstation.c
+@@ -298,6 +298,7 @@ static struct desktop *create_desktop( const struct unicode_str *name, unsigned
+             desktop->global_hooks = NULL;
+             desktop->close_timeout = NULL;
+             desktop->foreground_input = NULL;
++            desktop->foreground_grant_until = 0;
+             desktop->users = 0;
+             list_init( &desktop->threads );
+             desktop->clip_flags = 0;

@@ -12,6 +12,7 @@ copyright and license notices are preserved in the corresponding source.
 - Shared macOS host patch `packager/patches/wine/0002-arm64-macos-host.patch` in the corresponding source, SHA-256 `691fc7076b3ee2431a296990895883a9b2f41538e4301712add63ce933e9c9c9`. It enables arm64 host support and preserves Wine’s x86_64 loader layout.
 - Shared macOS Dock and Game Mode patch `packager/patches/wine/0003-macos-dock-and-game-mode.patch` in the corresponding source, SHA-256 `21f2c0a7134212efe09fb5c94d2a0accd5ee11743eb42592d3cd400ba8cc499e`. It adds per-executable application bundles, selectable with `WINEMAC_LOADER_ALIAS=bundle|flat|none`, and an opt-in accessory activation policy.
 - Shared macOS popup focus patch `packager/patches/wine/0004-macos-popup-outside-click.patch` in the corresponding source, SHA-256 `d91c56d27a4ba32d3116d8dfc39c80c93d1587d4405036e521370c20850a7c24`. It lets external clicks dismiss eligible Windows popups while the macOS app is inactive.
+- Shared macOS tray foreground patch `packager/patches/wine/0005-tray-foreground-grant.patch` in the corresponding source, SHA-256 `0d80dad20681bb19c16e7e9eda091f76e9c680fe60a8cd592965b5887afb1496`. It lets a native tray click grant one foreground activation for up to two seconds on the Wine desktop.
 
 ## Homebrew libraries and GStreamer
 
